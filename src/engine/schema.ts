@@ -16,16 +16,22 @@ import {
   type BehaviorRule,
   type BehaviorTrigger,
   type BiomeId,
+  type CustomVoxelSprite,
   type EntityArchetype,
+  type EntityDrop,
   type EntityPlacement,
+  type GridPoint,
   type LayerId,
   type LevelDocV1,
   type PlayerConfig,
   type TileType,
+  type VoxelSpriteTarget,
   type WinCondition,
+  type WireColor,
+  type WireLink,
 } from "@/engine/types";
 
-const MAX_TILE_CODE = TileCode.TORCH;
+const MAX_TILE_CODE = TileCode.PLATE;
 const MIN_GRID_DIM = 4;
 const MAX_GRID_DIM = 256;
 
@@ -39,6 +45,17 @@ const ARCHETYPE_VALUES = [
   "companion",
   "crystal",
 ] as const;
+const VOXEL_SPRITE_TARGET_VALUES = [
+  "player",
+  "slime",
+  "drone",
+  "bat",
+  "golem",
+  "companion",
+  "crystal",
+] as const;
+const ENTITY_DROP_VALUES = ["none", "coin", "key", "heart"] as const;
+const WIRE_COLOR_VALUES = ["amber", "teal", "crimson", "sky"] as const;
 const TRIGGER_VALUES = [
   "always",
   "player_near",
@@ -61,8 +78,35 @@ const ACTION_VALUES = [
 export const BiomeIdSchema = z.enum(BIOME_VALUES);
 export const WinConditionSchema = z.enum(WIN_CONDITION_VALUES);
 export const EntityArchetypeSchema = z.enum(ARCHETYPE_VALUES);
+export const VoxelSpriteTargetSchema = z.enum(
+  VOXEL_SPRITE_TARGET_VALUES
+) satisfies z.ZodType<VoxelSpriteTarget>;
+export const EntityDropSchema = z.enum(
+  ENTITY_DROP_VALUES
+) satisfies z.ZodType<EntityDrop>;
+export const WireColorSchema = z.enum(
+  WIRE_COLOR_VALUES
+) satisfies z.ZodType<WireColor>;
 export const BehaviorTriggerSchema = z.enum(TRIGGER_VALUES);
 export const BehaviorActionSchema = z.enum(ACTION_VALUES);
+
+export const GridPointSchema = z.object({
+  x: z.number().int().min(0).max(MAX_GRID_DIM),
+  y: z.number().int().min(0).max(MAX_GRID_DIM),
+}) satisfies z.ZodType<GridPoint>;
+
+export const WireLinkSchema = z.object({
+  id: z.string().min(1).max(128),
+  from: GridPointSchema,
+  to: GridPointSchema,
+  color: WireColorSchema,
+}) satisfies z.ZodType<WireLink>;
+
+export const CustomVoxelSpriteSchema = z.object({
+  size: z.literal(8),
+  palette: z.array(z.string().min(1).max(32)).max(16),
+  voxels: z.array(z.number().int().min(0).max(16)).length(512),
+}) satisfies z.ZodType<CustomVoxelSprite>;
 
 export const BehaviorRuleSchema = z.object({
   trigger: BehaviorTriggerSchema,
@@ -81,6 +125,8 @@ export const EntityPlacementSchema = z.object({
   hp: z.number().finite().int().min(1).max(999),
   size: z.number().finite().positive().max(8),
   behaviors: z.array(BehaviorRuleSchema).max(32),
+  isBoss: z.boolean().optional(),
+  drop: EntityDropSchema.optional(),
 }) satisfies z.ZodType<EntityPlacement>;
 
 export const PlayerConfigSchema = z.object({
@@ -118,6 +164,10 @@ export const LevelDocV1Schema = z
     layers: LevelLayersSchema,
     entities: z.array(EntityPlacementSchema).max(500),
     updatedAt: z.number().finite().min(0),
+    wires: z.array(WireLinkSchema).max(64).optional(),
+    customSprites: z
+      .partialRecord(VoxelSpriteTargetSchema, CustomVoxelSpriteSchema.optional())
+      .optional(),
   })
   .superRefine((doc, ctx) => {
     const expected = doc.cols * doc.rows;

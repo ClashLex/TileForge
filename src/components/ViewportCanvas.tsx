@@ -254,6 +254,12 @@ export default function ViewportCanvas() {
       onEntitiesChanged(entities) {
         engine.syncEntities(entities);
       },
+      onWiresChanged(wires) {
+        engine.syncWires(wires);
+      },
+      onCustomSpritesChanged(sprites) {
+        engine.syncCustomSprites(sprites);
+      },
       onRequestThumbnail() {
         return engine.captureThumbnailBlob();
       },
@@ -279,6 +285,19 @@ export default function ViewportCanvas() {
       }
       if (st.level.biome !== prev.level.biome) {
         setBgmBiome(st.level.biome);
+      }
+      if (st.selectedEntityId !== prev.selectedEntityId) {
+        engine.setSelectedEntity(st.selectedEntityId);
+      }
+      if (
+        st.wireDraftFrom !== prev.wireDraftFrom ||
+        st.activeWireColor !== prev.activeWireColor
+      ) {
+        engine.setWireDraft(
+          st.wireDraftFrom,
+          activeHoverCell,
+          st.activeWireColor
+        );
       }
       if (st.mode !== prev.mode) {
         setBgmMode(st.mode);
@@ -324,6 +343,9 @@ export default function ViewportCanvas() {
         st.activeTool !== prev.activeTool ||
         st.brushSize !== prev.brushSize
       ) {
+        if (st.activeTool !== "wire" && st.wireDraftFrom) {
+          st.setWireDraftFrom(null);
+        }
         updateHoverVisuals(activeHoverCell);
       }
     });
@@ -462,6 +484,16 @@ export default function ViewportCanvas() {
       st.setHoverCell(cell);
       st.dismissHint();
 
+      // Wire tool right-click removes wires attached to hovered cell
+      if (e.button === 2 && st.activeTool === "wire") {
+        if (st.wireDraftFrom) {
+          st.setWireDraftFrom(null);
+        } else if (st.removeWireAtCell(cell)) {
+          playEraseNote();
+        }
+        return;
+      }
+
       // Right-drag: instant quick-erase!
       if (e.button === 2) {
         st.beginTileStroke("Quick Erase", st.activeLayer);
@@ -473,6 +505,42 @@ export default function ViewportCanvas() {
       }
 
       if (e.button !== 0) return;
+
+      // Select / Inspect tool: pick placed entity near clicked cell
+      if (st.activeTool === "select") {
+        const cx = cell.x + 0.5;
+        const cy = cell.y + 0.5;
+        let bestId: string | null = null;
+        let bestDist = 1.1;
+        for (const ent of st.level.entities) {
+          const ex = ent.x + ent.size * 0.5;
+          const ey = ent.y + ent.size * 0.5;
+          const dist = Math.hypot(ex - cx, ey - cy);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestId = ent.id;
+          }
+        }
+        st.selectPlacedEntity(bestId);
+        if (bestId) {
+          playPaintNote("portal", cell.y, st.level.rows, st.level.biome, 1);
+        }
+        return;
+      }
+
+      // Wire tool: click sensor cell then click target actuator cell
+      if (st.activeTool === "wire") {
+        if (!st.wireDraftFrom) {
+          st.setWireDraftFrom(cell);
+          playPaintNote("portal", cell.y, st.level.rows, st.level.biome, 0);
+        } else {
+          if (st.addWireLink(st.wireDraftFrom, cell, st.activeWireColor)) {
+            playPaintNote("coin", cell.y, st.level.rows, st.level.biome, 2);
+          }
+          st.setWireDraftFrom(null);
+        }
+        return;
+      }
 
       // Alt + Left-click = temporary Eyedropper
       if (e.altKey || st.activeTool === "eyedropper") {
@@ -580,8 +648,15 @@ export default function ViewportCanvas() {
       }
 
       if (!cell) {
+        if (st.wireDraftFrom) {
+          engine.setWireDraft(st.wireDraftFrom, null, st.activeWireColor);
+        }
         updateHoverVisuals(null);
         return;
+      }
+
+      if (st.wireDraftFrom) {
+        engine.setWireDraft(st.wireDraftFrom, cell, st.activeWireColor);
       }
 
       if (dragKind === "brush" || dragKind === "quick-erase") {
@@ -726,6 +801,10 @@ export default function ViewportCanvas() {
           st.openCommandPalette(false);
           return;
         }
+        if (st.voxelPainterOpen) {
+          st.openVoxelPainter(false);
+          return;
+        }
         if (st.shareModalOpen) {
           st.openShareModal(false);
           return;
@@ -740,6 +819,14 @@ export default function ViewportCanvas() {
         }
         if (st.radialOpen) {
           st.setRadialState(false);
+          return;
+        }
+        if (st.wireDraftFrom) {
+          st.setWireDraftFrom(null);
+          return;
+        }
+        if (st.selectedEntityId) {
+          st.selectPlacedEntity(null);
           return;
         }
         if (dragKind === "brush" || dragKind === "quick-erase") {
@@ -812,6 +899,14 @@ export default function ViewportCanvas() {
         }
         if (e.code === "KeyI") {
           st.setActiveTool("eyedropper");
+          return;
+        }
+        if (e.code === "KeyV") {
+          st.setActiveTool("select");
+          return;
+        }
+        if (e.code === "KeyW") {
+          st.setActiveTool("wire");
           return;
         }
         if (e.code === "BracketLeft") {
@@ -960,7 +1055,7 @@ export default function ViewportCanvas() {
         // Throttled HUD emission: emit immediately on discrete changes, else ~10Hz for timer
         hudEmitAccum += rawDt;
         const snap = getPlayHudSnapshot(sim);
-        const key = `${snap.hp}|${snap.maxHp}|${snap.score}|${snap.gemsGot}|${snap.hostilesDefeated}|${snap.dashReady}|${snap.ended}|${snap.won}`;
+        const key = `${snap.hp}|${snap.maxHp}|${snap.score}|${snap.gemsGot}|${snap.hostilesDefeated}|${snap.dashReady}|${snap.ended}|${snap.won}|${snap.keys ?? 0}|${snap.hasDoubleJump ? 1 : 0}|${snap.hasShield ? 1 : 0}|${snap.boss ? `${snap.boss.hp}:${snap.boss.enraged ? 1 : 0}` : "none"}`;
         if (key !== lastHudKey || hudEmitAccum >= 0.1) {
           lastHudKey = key;
           hudEmitAccum = 0;

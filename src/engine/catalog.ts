@@ -41,6 +41,19 @@ export const TILE_TYPE_TO_CODE: Record<TileType, TileCodeValue> = {
   spawn: TileCode.SPAWN,
   pillar: TileCode.PILLAR,
   torch: TileCode.TORCH,
+  switch_onoff: TileCode.SWITCH_ONOFF,
+  phase_red: TileCode.PHASE_RED,
+  phase_blue: TileCode.PHASE_BLUE,
+  spike: TileCode.SPIKE,
+  conveyor_r: TileCode.CONVEYOR_R,
+  conveyor_l: TileCode.CONVEYOR_L,
+  checkpoint: TileCode.CHECKPOINT,
+  key: TileCode.KEY,
+  lock_door: TileCode.LOCK_DOOR,
+  rail: TileCode.RAIL,
+  power_boots: TileCode.POWER_BOOTS,
+  power_shield: TileCode.POWER_SHIELD,
+  plate: TileCode.PLATE,
 };
 
 export const CODE_TO_TILE_TYPE: Record<number, TileType> = {
@@ -58,9 +71,22 @@ export const CODE_TO_TILE_TYPE: Record<number, TileType> = {
   [TileCode.SPAWN]: "spawn",
   [TileCode.PILLAR]: "pillar",
   [TileCode.TORCH]: "torch",
+  [TileCode.SWITCH_ONOFF]: "switch_onoff",
+  [TileCode.PHASE_RED]: "phase_red",
+  [TileCode.PHASE_BLUE]: "phase_blue",
+  [TileCode.SPIKE]: "spike",
+  [TileCode.CONVEYOR_R]: "conveyor_r",
+  [TileCode.CONVEYOR_L]: "conveyor_l",
+  [TileCode.CHECKPOINT]: "checkpoint",
+  [TileCode.KEY]: "key",
+  [TileCode.LOCK_DOOR]: "lock_door",
+  [TileCode.RAIL]: "rail",
+  [TileCode.POWER_BOOTS]: "power_boots",
+  [TileCode.POWER_SHIELD]: "power_shield",
+  [TileCode.PLATE]: "plate",
 };
 
-/** Full solid blocks that block movement from all 4 sides. */
+/** Full solid blocks that block movement from all 4 sides (static). */
 export const SOLID_CODES = new Set<number>([
   TileCode.STONE,
   TileCode.GRASS,
@@ -68,6 +94,10 @@ export const SOLID_CODES = new Set<number>([
   TileCode.BOUNCE,
   TileCode.CRATE,
   TileCode.CRUMBLE,
+  TileCode.SWITCH_ONOFF,
+  TileCode.CONVEYOR_R,
+  TileCode.CONVEYOR_L,
+  TileCode.LOCK_DOOR,
 ]);
 
 /** Terrain blocks that smart-merge visually via 4-bit cardinal auto-tiling. */
@@ -87,9 +117,15 @@ export const INTERACTIVE_CODES = new Set<number>([
   TileCode.COIN,
   TileCode.PORTAL,
   TileCode.SPAWN,
+  TileCode.SPIKE,
+  TileCode.CHECKPOINT,
+  TileCode.KEY,
+  TileCode.POWER_BOOTS,
+  TileCode.POWER_SHIELD,
+  TileCode.PLATE,
 ]);
 
-/** Decorative/dynamic tile codes rendered as bespoke meshes rather than opaque cubes. */
+/** Tiles rendered inside chunk meshes rather than individual animated actor groups. */
 export const MESH_TILE_CODES = new Set<number>([
   TileCode.STONE,
   TileCode.GRASS,
@@ -100,6 +136,15 @@ export const MESH_TILE_CODES = new Set<number>([
   TileCode.CRUMBLE,
   TileCode.ONEWAY,
   TileCode.PILLAR,
+  TileCode.SWITCH_ONOFF,
+  TileCode.PHASE_RED,
+  TileCode.PHASE_BLUE,
+  TileCode.SPIKE,
+  TileCode.CONVEYOR_R,
+  TileCode.CONVEYOR_L,
+  TileCode.LOCK_DOOR,
+  TileCode.RAIL,
+  TileCode.PLATE,
 ]);
 
 export function tileTypeToCode(type: TileType): TileCodeValue {
@@ -120,7 +165,10 @@ export function isOpaqueCode(code: number): boolean {
     code === TileCode.GRASS ||
     code === TileCode.ICE ||
     code === TileCode.CRATE ||
-    code === TileCode.CRUMBLE
+    code === TileCode.CRUMBLE ||
+    code === TileCode.CONVEYOR_R ||
+    code === TileCode.CONVEYOR_L ||
+    code === TileCode.SWITCH_ONOFF
   );
 }
 
@@ -387,6 +435,162 @@ export const TILE_CATALOG: TileCatalogItem[] = [
     description: "Glowing sconce adding warm depth to scenes.",
   },
   {
+    id: "switch_onoff",
+    code: TileCode.SWITCH_ONOFF,
+    label: "ON/OFF Switch",
+    shortLabel: "Switch",
+    key: "",
+    defaultLayer: "play",
+    color: "#ef4444",
+    accentColor: "#38bdf8",
+    category: "gizmos",
+    description: "Bonk or shoot to flip Red/Blue phase blocks and conveyor direction.",
+  },
+  {
+    id: "phase_red",
+    code: TileCode.PHASE_RED,
+    label: "Red Phase",
+    shortLabel: "Red",
+    key: "",
+    defaultLayer: "play",
+    color: "#dc2626",
+    accentColor: "#fca5a5",
+    category: "gizmos",
+    description: "Solid when ON/OFF is ON; turns intangible when flipped OFF.",
+  },
+  {
+    id: "phase_blue",
+    code: TileCode.PHASE_BLUE,
+    label: "Blue Phase",
+    shortLabel: "Blue",
+    key: "",
+    defaultLayer: "play",
+    color: "#0284c7",
+    accentColor: "#7dd3fc",
+    category: "gizmos",
+    description: "Solid when ON/OFF is OFF; turns intangible when flipped ON.",
+  },
+  {
+    id: "spike",
+    code: TileCode.SPIKE,
+    label: "Spikes",
+    shortLabel: "Spike",
+    key: "",
+    defaultLayer: "play",
+    color: "#64748b",
+    accentColor: "#f87171",
+    category: "gizmos",
+    description: "Razor spikes that damage and knock back on contact.",
+  },
+  {
+    id: "conveyor_r",
+    code: TileCode.CONVEYOR_R,
+    label: "Conveyor Right",
+    shortLabel: "Belt →",
+    key: "",
+    defaultLayer: "play",
+    color: "#334155",
+    accentColor: "#f59e0b",
+    category: "gizmos",
+    description: "Carries players and foes right (reverses when ON/OFF flips).",
+  },
+  {
+    id: "conveyor_l",
+    code: TileCode.CONVEYOR_L,
+    label: "Conveyor Left",
+    shortLabel: "Belt ←",
+    key: "",
+    defaultLayer: "play",
+    color: "#334155",
+    accentColor: "#2dd4bf",
+    category: "gizmos",
+    description: "Carries players and foes left (reverses when ON/OFF flips).",
+  },
+  {
+    id: "rail",
+    code: TileCode.RAIL,
+    label: "Track Rail",
+    shortLabel: "Rail",
+    key: "",
+    defaultLayer: "play",
+    color: "#475569",
+    accentColor: "#cbd5e1",
+    category: "gizmos",
+    description: "Auto-connecting track; any entity placed on it glides along the path.",
+  },
+  {
+    id: "plate",
+    code: TileCode.PLATE,
+    label: "Pressure Plate",
+    shortLabel: "Plate",
+    key: "",
+    defaultLayer: "play",
+    color: "#475569",
+    accentColor: "#2dd4bf",
+    category: "gizmos",
+    description: "Floor sensor that powers wired doors and gates when stood on.",
+  },
+  {
+    id: "checkpoint",
+    code: TileCode.CHECKPOINT,
+    label: "Checkpoint",
+    shortLabel: "Check",
+    key: "",
+    defaultLayer: "play",
+    color: "#0f766e",
+    accentColor: "#34d399",
+    category: "gizmos",
+    description: "Saves respawn point and heals +1 HP with 1 free revive.",
+  },
+  {
+    id: "key",
+    code: TileCode.KEY,
+    label: "Golden Key",
+    shortLabel: "Key",
+    key: "",
+    defaultLayer: "play",
+    color: "#d97706",
+    accentColor: "#fde047",
+    category: "gizmos",
+    description: "Collect to unlock a sealed Key Gate.",
+  },
+  {
+    id: "lock_door",
+    code: TileCode.LOCK_DOOR,
+    label: "Key Gate",
+    shortLabel: "Gate",
+    key: "",
+    defaultLayer: "play",
+    color: "#b45309",
+    accentColor: "#fbbf24",
+    category: "gizmos",
+    description: "Solid barrier unlocked by a Golden Key or a wired sensor.",
+  },
+  {
+    id: "power_boots",
+    code: TileCode.POWER_BOOTS,
+    label: "Air Boots",
+    shortLabel: "Boots",
+    key: "",
+    defaultLayer: "play",
+    color: "#0284c7",
+    accentColor: "#38bdf8",
+    category: "gizmos",
+    description: "Power-up granting a crisp mid-air double jump.",
+  },
+  {
+    id: "power_shield",
+    code: TileCode.POWER_SHIELD,
+    label: "Energy Shield",
+    shortLabel: "Shield",
+    key: "",
+    defaultLayer: "play",
+    color: "#059669",
+    accentColor: "#6ee7b7",
+    category: "gizmos",
+    description: "Power-up granting a 1-hit protective energy shield.",
+  },
+  {
     id: "empty",
     code: TileCode.EMPTY,
     label: "Erase",
@@ -397,6 +601,72 @@ export const TILE_CATALOG: TileCatalogItem[] = [
     accentColor: "#fca5a5",
     category: "utility",
     description: "Clears blocks on the active layer and overlapping actors.",
+  },
+];
+
+export const VOXEL_PALETTE: string[] = [
+  "#f59e0b",
+  "#ef4444",
+  "#10b981",
+  "#2dd4bf",
+  "#0ea5e9",
+  "#38bdf8",
+  "#fbbf24",
+  "#f97316",
+  "#f8fafc",
+  "#94a3b8",
+  "#334155",
+  "#111827",
+];
+
+export interface BehaviorPresetDef {
+  id: string;
+  label: string;
+  behaviors: BehaviorRule[];
+}
+
+export const BEHAVIOR_PRESETS: BehaviorPresetDef[] = [
+  {
+    id: "patroller",
+    label: "Patroller",
+    behaviors: [
+      { trigger: "always", action: "patrol", param: 1, enabled: true },
+      { trigger: "every_2s", action: "jump", param: 1, enabled: true },
+      { trigger: "on_touch_player", action: "damage_player", param: 1, enabled: true },
+    ],
+  },
+  {
+    id: "sniper",
+    label: "Sniper",
+    behaviors: [
+      { trigger: "always", action: "orbit", param: 0.9, enabled: true },
+      { trigger: "player_near", action: "shoot", param: 1.35, enabled: true },
+    ],
+  },
+  {
+    id: "chaser",
+    label: "Chaser",
+    behaviors: [
+      { trigger: "player_near", action: "chase", param: 1.25, enabled: true },
+      { trigger: "on_touch_player", action: "damage_player", param: 1, enabled: true },
+    ],
+  },
+  {
+    id: "medic",
+    label: "Medic Buddy",
+    behaviors: [
+      { trigger: "player_near", action: "chase", param: 0.95, enabled: true },
+      { trigger: "on_touch_player", action: "heal_player", param: 1, enabled: true },
+    ],
+  },
+  {
+    id: "boss_tank",
+    label: "Boss Tank",
+    behaviors: [
+      { trigger: "always", action: "patrol", param: 0.9, enabled: true },
+      { trigger: "every_2s", action: "shoot", param: 1.3, enabled: true },
+      { trigger: "on_touch_player", action: "damage_player", param: 2, enabled: true },
+    ],
   },
 ];
 
@@ -534,6 +804,8 @@ export function createEntity(
     behaviors: overrides?.behaviors
       ? cloneBehaviors(overrides.behaviors)
       : cloneBehaviors(spec.behaviors),
+    ...(overrides?.isBoss !== undefined ? { isBoss: overrides.isBoss } : {}),
+    ...(overrides?.drop !== undefined ? { drop: overrides.drop } : {}),
   };
 }
 
@@ -844,6 +1116,107 @@ function buildStarterRuins(): LevelDocV1 {
   };
 }
 
+function buildStarterClockwork(): LevelDocV1 {
+  const cols = DEFAULT_COLS;
+  const rows = DEFAULT_ROWS;
+  const bg = createEmptyLayer(cols, rows);
+  const play = createEmptyLayer(cols, rows);
+  const fg = createEmptyLayer(cols, rows);
+
+  // Background industrial columns & warm torches
+  for (const px of [3, 10, 17, 24, 30]) {
+    fillRect(bg, cols, rows, px, 4, px, 16, TileCode.PILLAR);
+    put(bg, cols, rows, px, 8, TileCode.TORCH);
+  }
+  fillRect(bg, cols, rows, 3, 5, 17, 5, TileCode.STONE);
+  fillRect(bg, cols, rows, 17, 4, 30, 4, TileCode.STONE);
+
+  // Base floor with conveyor belt run and spike pit
+  fillRect(play, cols, rows, 0, 17, 8, 17, TileCode.STONE);
+  fillRect(play, cols, rows, 9, 17, 13, 17, TileCode.CONVEYOR_R);
+  fillRect(play, cols, rows, 14, 17, 15, 17, TileCode.STONE);
+  put(play, cols, rows, 14, 16, TileCode.SPIKE);
+  put(play, cols, rows, 15, 16, TileCode.SPIKE);
+  fillRect(play, cols, rows, 16, 17, 31, 17, TileCode.STONE);
+
+  // Spawn + Air Boots + Shield power-ups
+  put(play, cols, rows, 2, 15, TileCode.SPAWN);
+  put(play, cols, rows, 5, 16, TileCode.POWER_BOOTS);
+  put(play, cols, rows, 7, 16, TileCode.POWER_SHIELD);
+
+  // ON/OFF Switch + alternating Red/Blue Phase stepping stones
+  put(play, cols, rows, 8, 13, TileCode.SWITCH_ONOFF);
+  fillRect(play, cols, rows, 10, 13, 12, 13, TileCode.PHASE_RED);
+  fillRect(play, cols, rows, 14, 11, 16, 11, TileCode.PHASE_BLUE);
+  put(play, cols, rows, 11, 12, TileCode.COIN);
+  put(play, cols, rows, 15, 10, TileCode.COIN);
+
+  // Checkpoint + Pressure Plate wired to Key Gate + Golden Key alt path
+  fillRect(play, cols, rows, 17, 13, 19, 13, TileCode.STONE);
+  put(play, cols, rows, 18, 12, TileCode.CHECKPOINT);
+  put(play, cols, rows, 19, 12, TileCode.PLATE);
+
+  // Elevated Rail track for a patrolling Drone
+  fillRect(play, cols, rows, 19, 7, 26, 7, TileCode.RAIL);
+  put(play, cols, rows, 22, 6, TileCode.KEY);
+
+  // Boss Arena & Sealed Gate guarding the Goal Portal
+  fillRect(play, cols, rows, 20, 11, 24, 11, TileCode.ONEWAY);
+  put(play, cols, rows, 27, 15, TileCode.LOCK_DOOR);
+  put(play, cols, rows, 27, 16, TileCode.LOCK_DOOR);
+  fillRect(play, cols, rows, 27, 12, 31, 14, TileCode.STONE);
+  put(play, cols, rows, 29, 16, TileCode.PORTAL);
+  put(play, cols, rows, 28, 16, TileCode.COIN);
+
+  fillRect(fg, cols, rows, 0, 12, 0, 17, TileCode.PILLAR);
+  fillRect(fg, cols, rows, 31, 12, 31, 17, TileCode.PILLAR);
+
+  return {
+    v: 1,
+    id: "starter_clockwork_citadel",
+    title: "Clockwork Citadel",
+    biome: "citadel",
+    cols,
+    rows,
+    winCondition: "portal",
+    seed: 774411,
+    player: {
+      ...DEFAULT_PLAYER_CONFIG,
+      maxHp: 6,
+      speed: 7.6,
+    },
+    layers: { bg, play, fg },
+    entities: [
+      createEntity("drone", 20.1, 6.64, {
+        id: "clk_rail_drone",
+        speed: 3.0,
+      }),
+      createEntity("golem", 22.0, 15.6, {
+        id: "clk_boss_golem",
+        hp: 8,
+        speed: 1.8,
+        isBoss: true,
+        drop: "key",
+      }),
+    ],
+    wires: [
+      {
+        id: "w_plate_gate_top",
+        from: { x: 19, y: 12 },
+        to: { x: 27, y: 15 },
+        color: "teal",
+      },
+      {
+        id: "w_plate_gate_bot",
+        from: { x: 19, y: 12 },
+        to: { x: 27, y: 16 },
+        color: "teal",
+      },
+    ],
+    updatedAt: 0,
+  };
+}
+
 export interface StarterWorldEntry {
   id: string;
   name: string;
@@ -881,9 +1254,30 @@ export const STARTER_WORLDS: StarterWorldEntry[] = [
     biome: "ruins",
     build: buildStarterRuins,
   },
+  {
+    id: "starter_clockwork_citadel",
+    name: "Clockwork Citadel",
+    subtitle: "Contraptions · Rails & Boss",
+    biome: "citadel",
+    build: buildStarterClockwork,
+  },
 ];
 
 export function cloneLevelDoc(doc: LevelDocV1): LevelDocV1 {
+  const clonedSprites: LevelDocV1["customSprites"] = doc.customSprites
+    ? {}
+    : undefined;
+  if (doc.customSprites && clonedSprites) {
+    for (const [k, sp] of Object.entries(doc.customSprites)) {
+      if (sp) {
+        clonedSprites[k as keyof typeof clonedSprites] = {
+          size: sp.size,
+          palette: sp.palette.slice(),
+          voxels: sp.voxels.slice(),
+        };
+      }
+    }
+  }
   return {
     ...doc,
     player: { ...doc.player },
@@ -896,6 +1290,15 @@ export function cloneLevelDoc(doc: LevelDocV1): LevelDocV1 {
       ...e,
       behaviors: cloneBehaviors(e.behaviors),
     })),
+    wires: doc.wires
+      ? doc.wires.map((w) => ({
+          id: w.id,
+          from: { ...w.from },
+          to: { ...w.to },
+          color: w.color,
+        }))
+      : [],
+    customSprites: clonedSprites,
   };
 }
 

@@ -53,6 +53,12 @@ export interface ChunkMeshData {
   emissiveTriangleCount: number;
 }
 
+export interface PhaseMeshState {
+  onOffState: boolean;
+  poweredCells?: ReadonlySet<number>;
+  pressedPlates?: ReadonlySet<number>;
+}
+
 /**
  * 0fps voxel corner ambient occlusion formula returning integer level 0..3.
  */
@@ -314,6 +320,50 @@ function pushBox(
   }
 }
 
+function pushPyramid(
+  acc: MeshAccumulator,
+  cx: number,
+  cz: number,
+  yBase: number,
+  yTip: number,
+  halfW: number,
+  halfD: number,
+  baseColor: RgbLinear,
+  tipColor: RgbLinear
+): void {
+  const x0 = cx - halfW;
+  const x1 = cx + halfW;
+  const z0 = cz - halfD;
+  const z1 = cz + halfD;
+  const h = yTip - yBase;
+
+  const pushTri = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    tx: number, ty: number, tz: number,
+    nx: number, ny: number, nz: number,
+    shade: number
+  ) => {
+    const len = Math.hypot(nx, ny, nz) || 1;
+    const ux = nx / len;
+    const uy = ny / len;
+    const uz = nz / len;
+    const idx = acc.positions.length / 3;
+    acc.positions.push(ax, ay, az, bx, by, bz, tx, ty, tz);
+    acc.normals.push(ux, uy, uz, ux, uy, uz, ux, uy, uz);
+    const bc = tintLinear(baseColor, shade, shade, shade);
+    const tc = tintLinear(tipColor, shade, shade, shade);
+    acc.colors.push(bc.r, bc.g, bc.b, bc.r, bc.g, bc.b, tc.r, tc.g, tc.b);
+    acc.indices.push(idx, idx + 1, idx + 2);
+  };
+
+  // Front (+Z), Right (+X), Back (-Z), Left (-X)
+  pushTri(x0, yBase, z1, x1, yBase, z1, cx, yTip, cz, 0, halfD, h, 1.0);
+  pushTri(x1, yBase, z1, x1, yBase, z0, cx, yTip, cz, h, halfW, 0, 0.92);
+  pushTri(x1, yBase, z0, x0, yBase, z0, cx, yTip, cz, 0, halfD, -h, 0.84);
+  pushTri(x0, yBase, z0, x0, yBase, z1, cx, yTip, cz, -h, halfW, 0, 0.90);
+}
+
 /**
  * Computes a chunk mesh in pure typed arrays (100% WebGL-free & Node unit-testable).
  *
@@ -332,11 +382,16 @@ export function buildChunkGeometryData(
   layerId: LayerId,
   biomeOrId: BiomeDef | BiomeId,
   seed = 0,
-  hiddenTiles?: ReadonlySet<number>
+  hiddenTiles?: ReadonlySet<number>,
+  phaseState: PhaseMeshState = { onOffState: true }
 ): ChunkMeshData {
   const biome = typeof biomeOrId === "string" ? BIOMES[biomeOrId] : biomeOrId;
   const solid = createAccumulator();
   const emissive = createAccumulator();
+
+  const onOffState = phaseState.onOffState;
+  const poweredCells = phaseState.poweredCells;
+  const pressedPlates = phaseState.pressedPlates;
 
   const startX = cx * CHUNK_SIZE;
   const endX = Math.min(cols, startX + CHUNK_SIZE);
@@ -362,9 +417,9 @@ export function buildChunkGeometryData(
 
   const isOcc = (gx: number, gy: number): boolean => isOpaqueCode(getCode(gx, gy));
 
-  const getMask = (gx: number, gy: number): number => {
+  const getMask = (gx: number, gy: number, mergeSolid = true): number => {
     if (!hiddenTiles || hiddenTiles.size === 0) {
-      return computeCardinalMask(layerData, cols, rows, gx, gy, true);
+      return computeCardinalMask(layerData, cols, rows, gx, gy, mergeSolid);
     }
     const self = getCode(gx, gy);
     if (self === TileCode.EMPTY) return 0;
@@ -372,7 +427,7 @@ export function buildChunkGeometryData(
       const nc = getCode(nx, ny);
       if (nc === TileCode.EMPTY) return false;
       if (nc === self) return true;
-      return MERGE_TERRAIN_CODES.has(self) && MERGE_TERRAIN_CODES.has(nc);
+      return mergeSolid && MERGE_TERRAIN_CODES.has(self) && MERGE_TERRAIN_CODES.has(nc);
     };
     let mask = 0;
     if (matches(gx, gy - 1)) mask |= CARDINAL_N;
@@ -410,6 +465,29 @@ export function buildChunkGeometryData(
   const lavaHot = hexToLinearRgb(0xffdd57);
   const darkMetal = hexToLinearRgb(0x232d3b);
 
+  // Phase 2 gizmo palette
+  const phaseRedBody = hexToLinearRgb(0xdc2626);
+  const phaseRedHi = hexToLinearRgb(0xfca5a5);
+  const phaseRedDim = hexToLinearRgb(0x5b1b1f);
+  const phaseBlueBody = hexToLinearRgb(0x0284c7);
+  const phaseBlueHi = hexToLinearRgb(0x7dd3fc);
+  const phaseBlueDim = hexToLinearRgb(0x163854);
+  const spikeSteel = hexToLinearRgb(0xcbd5e1);
+  const spikeCrimson = hexToLinearRgb(0xef4444);
+  const convSlate = hexToLinearRgb(0x2a3748);
+  const convDark = hexToLinearRgb(0x161f2c);
+  const convAmber = hexToLinearRgb(0xf59e0b);
+  const convTeal = hexToLinearRgb(0x2dd4bf);
+  const bronzeDark = hexToLinearRgb(0x78350f);
+  const bronzeMid = hexToLinearRgb(0xb45309);
+  const bronzeGold = hexToLinearRgb(0xfbbf24);
+  const keyholeGlow = hexToLinearRgb(0xfef08a);
+  const railSteel = hexToLinearRgb(0x64748b);
+  const railBright = hexToLinearRgb(0xe2e8f0);
+  const railTie = hexToLinearRgb(0x1e293b);
+  const plateTeal = hexToLinearRgb(0x2dd4bf);
+  const plateTealBright = hexToLinearRgb(0x99f6e4);
+
   const layerIndexSeed = layerId === "bg" ? 1 : layerId === "play" ? 2 : 3;
 
   for (let gy = startY; gy < endY; gy++) {
@@ -420,7 +498,11 @@ export function buildChunkGeometryData(
         code === TileCode.COIN ||
         code === TileCode.PORTAL ||
         code === TileCode.SPAWN ||
-        code === TileCode.TORCH
+        code === TileCode.TORCH ||
+        code === TileCode.CHECKPOINT ||
+        code === TileCode.KEY ||
+        code === TileCode.POWER_BOOTS ||
+        code === TileCode.POWER_SHIELD
       ) {
         continue;
       }
@@ -991,6 +1073,411 @@ export function buildChunkGeometryData(
               tintLinear(col, 1.15, 1.15, 1.18)
             );
           }
+          break;
+        }
+
+        case TileCode.SWITCH_ONOFF: {
+          // Chunky dark metal housing with glowing red/sky core face matching onOffState.
+          const frameCol = tintLinear(darkMetal, jR, jG, jB);
+          const trimCol = tintLinear(railSteel, layerTintR, layerTintG, layerTintB);
+          const coreCol = onOffState ? phaseRedBody : phaseBlueBody;
+          const coreHi = onOffState ? phaseRedHi : phaseBlueHi;
+
+          pushBox(solid, x0, x1, y0, y1, z0, z1, frameCol, {
+            skipN: occN,
+            skipS: occS,
+            skipE: occE,
+            skipW: occW,
+            topColor: tintLinear(frameCol, 1.24, 1.24, 1.28),
+            topAo,
+            bottomAo,
+            rightAo,
+            leftAo,
+            frontShade,
+          });
+
+          // Corner metallic rivets / bezel trim on front face
+          const bz = z1 + 0.014;
+          const r = 0.14;
+          pushQuad(solid, x0 + 0.04, y0 + 0.04, bz, x0 + 0.04 + r, y0 + 0.04, bz, x0 + 0.04 + r, y0 + 0.04 + r, bz, x0 + 0.04, y0 + 0.04 + r, bz, 0, 0, 1, trimCol);
+          pushQuad(solid, x1 - 0.04 - r, y0 + 0.04, bz, x1 - 0.04, y0 + 0.04, bz, x1 - 0.04, y0 + 0.04 + r, bz, x1 - 0.04 - r, y0 + 0.04 + r, bz, 0, 0, 1, trimCol);
+          pushQuad(solid, x0 + 0.04, y1 - 0.04 - r, bz, x0 + 0.04 + r, y1 - 0.04 - r, bz, x0 + 0.04 + r, y1 - 0.04, bz, x0 + 0.04, y1 - 0.04, bz, 0, 0, 1, trimCol);
+          pushQuad(solid, x1 - 0.04 - r, y1 - 0.04 - r, bz, x1 - 0.04, y1 - 0.04 - r, bz, x1 - 0.04, y1 - 0.04, bz, x1 - 0.04 - r, y1 - 0.04, bz, 0, 0, 1, trimCol);
+
+          // Glowing raised core switch face (front & back + subtle top strip)
+          pushBox(
+            emissive,
+            x0 + 0.17,
+            x1 - 0.17,
+            y0 + 0.17,
+            y1 - 0.17,
+            z1 - 0.02,
+            z1 + 0.055,
+            coreCol,
+            {
+              skipBack: true,
+              topColor: coreHi,
+              sideColor: tintLinear(coreCol, 0.9, 0.9, 0.9),
+            }
+          );
+          pushBox(
+            emissive,
+            x0 + 0.17,
+            x1 - 0.17,
+            y0 + 0.17,
+            y1 - 0.17,
+            z0 - 0.04,
+            z0 + 0.02,
+            coreCol,
+            { skipFront: true }
+          );
+          // Crisp contrasting center emblem (vertical bar for ON, horizontal bar for OFF)
+          if (onOffState) {
+            pushQuad(
+              emissive,
+              x0 + 0.43, y0 + 0.27, z1 + 0.062,
+              x0 + 0.57, y0 + 0.27, z1 + 0.062,
+              x0 + 0.57, y1 - 0.27, z1 + 0.062,
+              x0 + 0.43, y1 - 0.27, z1 + 0.062,
+              0, 0, 1,
+              coreHi
+            );
+          } else {
+            pushQuad(
+              emissive,
+              x0 + 0.27, y0 + 0.43, z1 + 0.062,
+              x1 - 0.27, y0 + 0.43, z1 + 0.062,
+              x1 - 0.27, y0 + 0.57, z1 + 0.062,
+              x0 + 0.27, y0 + 0.57, z1 + 0.062,
+              0, 0, 1,
+              coreHi
+            );
+          }
+          if (!occN) {
+            pushBox(
+              emissive,
+              x0 + 0.24,
+              x1 - 0.24,
+              y1,
+              y1 + 0.032,
+              zCenter - 0.22,
+              zCenter + 0.22,
+              coreHi,
+              { skipS: true }
+            );
+          }
+          break;
+        }
+
+        case TileCode.PHASE_RED:
+        case TileCode.PHASE_BLUE: {
+          const isRed = code === TileCode.PHASE_RED;
+          const isSolidPhase = isRed ? onOffState : !onOffState;
+          const mainCol = tintLinear(
+            isRed ? phaseRedBody : phaseBlueBody,
+            jR,
+            jG,
+            jB
+          );
+          const hiCol = isRed ? phaseRedHi : phaseBlueHi;
+          const dimCol = tintLinear(
+            isRed ? phaseRedDim : phaseBlueDim,
+            layerTintR,
+            layerTintG,
+            layerTintB
+          );
+
+          if (isSolidPhase) {
+            // Full vibrant solid block with bright beveled emissive frame
+            pushBox(solid, x0, x1, y0, y1, z0, z1, mainCol, {
+              topColor: mixLinear(mainCol, hiCol, 0.42),
+              bottomColor: tintLinear(mainCol, 0.65, 0.65, 0.72),
+              frontShade: [0.95, 0.95, 1.06, 1.06],
+            });
+            // Glowing front beveled frame + center pip
+            const fw = 0.09;
+            const tz = z1 + 0.016;
+            pushQuad(emissive, x0 + 0.04, y0 + 0.04, tz, x1 - 0.04, y0 + 0.04, tz, x1 - 0.04, y0 + 0.04 + fw, tz, x0 + 0.04, y0 + 0.04 + fw, tz, 0, 0, 1, hiCol);
+            pushQuad(emissive, x0 + 0.04, y1 - 0.04 - fw, tz, x1 - 0.04, y1 - 0.04 - fw, tz, x1 - 0.04, y1 - 0.04, tz, x0 + 0.04, y1 - 0.04, tz, 0, 0, 1, hiCol);
+            pushQuad(emissive, x0 + 0.04, y0 + 0.04 + fw, tz, x0 + 0.04 + fw, y0 + 0.04 + fw, tz, x0 + 0.04 + fw, y1 - 0.04 - fw, tz, x0 + 0.04, y1 - 0.04 - fw, tz, 0, 0, 1, hiCol);
+            pushQuad(emissive, x1 - 0.04 - fw, y0 + 0.04 + fw, tz, x1 - 0.04, y0 + 0.04 + fw, tz, x1 - 0.04, y1 - 0.04 - fw, tz, x1 - 0.04 - fw, y1 - 0.04 - fw, tz, 0, 0, 1, hiCol);
+            pushQuad(emissive, x0 + 0.40, y0 + 0.40, tz, x0 + 0.60, y0 + 0.40, tz, x0 + 0.60, y0 + 0.60, tz, x0 + 0.40, y0 + 0.60, tz, 0, 0, 1, hiCol);
+          } else {
+            // Intangible state: thin recessed hollow corner-frame outline (clearly pass-through!)
+            const t = 0.085;
+            const rz0 = zCenter - halfDepth * 0.62;
+            const rz1 = zCenter + halfDepth * 0.62;
+            const pad = 0.04;
+            // Top & bottom thin bars
+            pushBox(solid, x0 + pad, x1 - pad, y1 - pad - t, y1 - pad, rz0, rz1, dimCol);
+            pushBox(solid, x0 + pad, x1 - pad, y0 + pad, y0 + pad + t, rz0, rz1, dimCol);
+            // Left & right thin vertical bars
+            pushBox(solid, x0 + pad, x0 + pad + t, y0 + pad + t, y1 - pad - t, rz0, rz1, dimCol, { skipN: true, skipS: true });
+            pushBox(solid, x1 - pad - t, x1 - pad, y0 + pad + t, y1 - pad - t, rz0, rz1, dimCol, { skipN: true, skipS: true });
+            // Dimmed glowing corner pips on front edge so intangible outline still reads in dark biomes
+            const pipCol = tintLinear(mainCol, 0.62, 0.62, 0.62);
+            const pz = rz1 + 0.01;
+            const ps = 0.09;
+            pushQuad(emissive, x0 + pad, y0 + pad, pz, x0 + pad + ps, y0 + pad, pz, x0 + pad + ps, y0 + pad + ps, pz, x0 + pad, y0 + pad + ps, pz, 0, 0, 1, pipCol);
+            pushQuad(emissive, x1 - pad - ps, y0 + pad, pz, x1 - pad, y0 + pad, pz, x1 - pad, y0 + pad + ps, pz, x1 - pad - ps, y0 + pad + ps, pz, 0, 0, 1, pipCol);
+            pushQuad(emissive, x0 + pad, y1 - pad - ps, pz, x0 + pad + ps, y1 - pad - ps, pz, x0 + pad + ps, y1 - pad, pz, x0 + pad, y1 - pad, pz, 0, 0, 1, pipCol);
+            pushQuad(emissive, x1 - pad - ps, y1 - pad - ps, pz, x1 - pad, y1 - pad - ps, pz, x1 - pad, y1 - pad, pz, x1 - pad - ps, y1 - pad, pz, 0, 0, 1, pipCol);
+          }
+          break;
+        }
+
+        case TileCode.SPIKE: {
+          // Dark metal base plate + 3 sharp tapered silver/crimson tooth pyramids
+          const baseCol = tintLinear(darkMetal, jR, jG, jB);
+          const steelCol = tintLinear(spikeSteel, layerTintR, layerTintG, layerTintB);
+          const tipCol = tintLinear(spikeCrimson, layerTintR, layerTintG, layerTintB);
+
+          pushBox(
+            solid,
+            x0 + 0.03,
+            x1 - 0.03,
+            y0,
+            y0 + 0.15,
+            zCenter - halfDepth * 0.76,
+            zCenter + halfDepth * 0.76,
+            baseCol,
+            { topColor: tintLinear(baseCol, 1.25, 1.25, 1.30) }
+          );
+
+          const toothXs = [x0 + 0.20, x0 + 0.50, x0 + 0.80];
+          const toothHeights = [0.80, 0.88, 0.80];
+          for (let t = 0; t < 3; t++) {
+            pushPyramid(
+              solid,
+              toothXs[t],
+              zCenter,
+              y0 + 0.14,
+              y0 + toothHeights[t],
+              0.135,
+              halfDepth * 0.54,
+              steelCol,
+              tipCol
+            );
+            // Tiny glowing crimson tip cap for instant hazard readability
+            pushPyramid(
+              emissive,
+              toothXs[t],
+              zCenter,
+              y0 + toothHeights[t] - 0.14,
+              y0 + toothHeights[t] + 0.02,
+              0.045,
+              0.045,
+              spikeCrimson,
+              phaseRedHi
+            );
+          }
+          break;
+        }
+
+        case TileCode.CONVEYOR_R:
+        case TileCode.CONVEYOR_L: {
+          // Industrial slate housing + raised amber/teal directional chevron cleats
+          const isRight = code === TileCode.CONVEYOR_R;
+          const effDir = (isRight ? 1 : -1) * (onOffState ? 1 : -1);
+          const bodyCol = tintLinear(convSlate, jR, jG, jB);
+          const beltCol = tintLinear(convDark, layerTintR, layerTintG, layerTintB);
+          const chevronCol = effDir > 0 ? convAmber : convTeal;
+          const chevronHi = effDir > 0 ? bounceCapHi : plateTealBright;
+
+          pushBox(solid, x0, x1, y0, y1, z0, z1, bodyCol, {
+            skipN: occN,
+            skipS: occS,
+            skipE: occE,
+            skipW: occW,
+            topColor: beltCol,
+            topAo,
+            bottomAo,
+            rightAo,
+            leftAo,
+            frontShade,
+          });
+
+          // Front industrial recessed belt slot & 3 roller hubs
+          const fz = z1 + 0.012;
+          pushQuad(solid, x0 + 0.06, y0 + 0.22, fz, x1 - 0.06, y0 + 0.22, fz, x1 - 0.06, y1 - 0.22, fz, x0 + 0.06, y1 - 0.22, fz, 0, 0, 1, beltCol);
+          for (let r = 0; r < 3; r++) {
+            const rx = x0 + 0.20 + r * 0.30;
+            pushQuad(
+              solid,
+              rx - 0.07, y0 + 0.30, fz + 0.005,
+              rx + 0.07, y0 + 0.30, fz + 0.005,
+              rx + 0.07, y0 + 0.44, fz + 0.005,
+              rx - 0.07, y0 + 0.44, fz + 0.005,
+              0, 0, 1,
+              tintLinear(railSteel, 1.1, 1.1, 1.15)
+            );
+          }
+
+          // Glowing directional chevron arrow on front face
+          const tipX = effDir > 0 ? x0 + 0.72 : x0 + 0.28;
+          const tailX = effDir > 0 ? x0 + 0.34 : x0 + 0.66;
+          const midY = y0 + 0.60;
+          pushQuad(
+            emissive,
+            tailX, midY + 0.14, fz + 0.010,
+            tipX, midY, fz + 0.010,
+            tipX, midY - 0.07, fz + 0.010,
+            tailX, midY + 0.07, fz + 0.010,
+            0, 0, 1,
+            chevronCol
+          );
+          pushQuad(
+            emissive,
+            tailX, midY - 0.14, fz + 0.010,
+            tailX, midY - 0.07, fz + 0.010,
+            tipX, midY - 0.07, fz + 0.010,
+            tipX, midY, fz + 0.010,
+            0, 0, 1,
+            chevronCol
+          );
+
+          // Raised directional cleats on exposed top belt face
+          if (!occN) {
+            for (let c = 0; c < 3; c++) {
+              const cxPos = x0 + 0.16 + c * 0.30;
+              pushBox(
+                emissive,
+                cxPos,
+                cxPos + 0.10,
+                y1,
+                y1 + 0.055,
+                zCenter - halfDepth * 0.72,
+                zCenter + halfDepth * 0.72,
+                chevronCol,
+                { skipS: true, topColor: chevronHi }
+              );
+            }
+          }
+          break;
+        }
+
+        case TileCode.LOCK_DOOR: {
+          const cellIdx = gy * cols + gx;
+          const isOpen = Boolean(poweredCells && poweredCells.has(cellIdx));
+          const frameDark = tintLinear(bronzeDark, jR, jG, jB);
+          const frameMid = tintLinear(bronzeMid, jR, jG, jB);
+          const barGold = tintLinear(bronzeGold, layerTintR, layerTintG, layerTintB);
+
+          // Heavy golden-bronze outer door frame
+          const fw = 0.14;
+          pushBox(solid, x0, x0 + fw, y0, y1, z0, z1, frameDark, { topColor: frameMid });
+          pushBox(solid, x1 - fw, x1, y0, y1, z0, z1, frameDark, { topColor: frameMid });
+          pushBox(solid, x0 + fw, x1 - fw, y1 - fw, y1, z0, z1, frameMid, { skipE: true, skipW: true });
+          pushBox(solid, x0 + fw, x1 - fw, y0, y0 + fw, z0, z1, frameDark, { skipE: true, skipW: true });
+
+          if (!isOpen) {
+            // Vertical bronze prison bars + horizontal lock beam
+            const bz0 = zCenter - 0.14;
+            const bz1 = zCenter + 0.14;
+            for (let b = 0; b < 3; b++) {
+              const bx = x0 + 0.28 + b * 0.22;
+              pushBox(solid, bx - 0.045, bx + 0.045, y0 + fw, y1 - fw, bz0, bz1, barGold, { skipN: true, skipS: true });
+            }
+            pushBox(solid, x0 + fw, x1 - fw, y0 + 0.42, y0 + 0.58, bz0 - 0.05, bz1 + 0.05, frameMid);
+
+            // Glowing central golden keyhole emblem on front & back
+            pushBox(
+              emissive,
+              x0 + 0.36,
+              x1 - 0.36,
+              y0 + 0.34,
+              y0 + 0.66,
+              bz1 + 0.02,
+              bz1 + 0.12,
+              bronzeGold,
+              { topColor: keyholeGlow }
+            );
+            // Dark keyhole silhouette on the glowing gold plate
+            const kz = bz1 + 0.128;
+            pushQuad(solid, x0 + 0.45, y0 + 0.50, kz, x0 + 0.55, y0 + 0.50, kz, x0 + 0.55, y0 + 0.59, kz, x0 + 0.45, y0 + 0.59, kz, 0, 0, 1, convDark);
+            pushQuad(solid, x0 + 0.47, y0 + 0.39, kz, x0 + 0.53, y0 + 0.39, kz, x0 + 0.53, y0 + 0.51, kz, x0 + 0.47, y0 + 0.51, kz, 0, 0, 1, convDark);
+          }
+          break;
+        }
+
+        case TileCode.RAIL: {
+          // Sleek recessed metallic track (z = -0.18) auto-connecting only to TileCode.RAIL neighbors
+          const railMask = getMask(gx, gy, false);
+          const rN = (railMask & CARDINAL_N) !== 0;
+          const rE = (railMask & CARDINAL_E) !== 0;
+          const rS = (railMask & CARDINAL_S) !== 0;
+          const rW = (railMask & CARDINAL_W) !== 0;
+          const isolated = railMask === 0;
+
+          const zRail = zCenter - 0.18;
+          const rz0 = zRail - 0.065;
+          const rz1 = zRail + 0.065;
+          const steel = tintLinear(railSteel, jR, jG, jB);
+          const bright = tintLinear(railBright, layerTintR, layerTintG, layerTintB);
+          const tieCol = tintLinear(railTie, layerTintR, layerTintG, layerTintB);
+
+          // Central junction hub
+          pushBox(solid, x0 + 0.36, x1 - 0.36, y0 + 0.36, y1 - 0.36, rz0, rz1, steel, {
+            topColor: bright,
+          });
+          // Metallic bolt center accent
+          pushQuad(solid, x0 + 0.44, y0 + 0.44, rz1 + 0.008, x0 + 0.56, y0 + 0.44, rz1 + 0.008, x0 + 0.56, y0 + 0.56, rz1 + 0.008, x0 + 0.44, y0 + 0.56, rz1 + 0.008, 0, 0, 1, bright);
+
+          // Horizontal arms + vertical cross-ties
+          const drawE = rE || isolated;
+          const drawW = rW || isolated;
+          if (drawE) {
+            const ex1 = rE ? x1 : x0 + 0.84;
+            pushBox(solid, x0 + 0.56, ex1, y0 + 0.42, y1 - 0.42, rz0, rz1, steel, { topColor: bright });
+            pushBox(solid, x0 + 0.72, x0 + 0.80, y0 + 0.32, y1 - 0.32, rz0 - 0.02, rz0 + 0.02, tieCol);
+          }
+          if (drawW) {
+            const wx0 = rW ? x0 : x0 + 0.16;
+            pushBox(solid, wx0, x0 + 0.44, y0 + 0.42, y1 - 0.42, rz0, rz1, steel, { topColor: bright });
+            pushBox(solid, x0 + 0.20, x0 + 0.28, y0 + 0.32, y1 - 0.32, rz0 - 0.02, rz0 + 0.02, tieCol);
+          }
+          // Vertical arms + horizontal cross-ties
+          if (rN) {
+            pushBox(solid, x0 + 0.42, x1 - 0.42, y0 + 0.56, y1, rz0, rz1, steel, { topColor: bright });
+            pushBox(solid, x0 + 0.32, x1 - 0.32, y0 + 0.72, y0 + 0.80, rz0 - 0.02, rz0 + 0.02, tieCol);
+          }
+          if (rS) {
+            pushBox(solid, x0 + 0.42, x1 - 0.42, y0, y0 + 0.44, rz0, rz1, steel, { topColor: bright });
+            pushBox(solid, x0 + 0.32, x1 - 0.32, y0 + 0.20, y0 + 0.28, rz0 - 0.02, rz0 + 0.02, tieCol);
+          }
+          break;
+        }
+
+        case TileCode.PLATE: {
+          // Low floor sensor pad (height 0.16 at bottom of cell) with glowing teal top strip
+          const cellIdx = gy * cols + gx;
+          const isPressed = Boolean(pressedPlates && pressedPlates.has(cellIdx));
+          const padH = isPressed ? 0.09 : 0.16;
+          const baseCol = tintLinear(darkMetal, jR, jG, jB);
+          const stripCol = isPressed ? plateTealBright : plateTeal;
+
+          pushBox(
+            solid,
+            x0 + 0.08,
+            x1 - 0.08,
+            y0,
+            y0 + padH - 0.04,
+            zCenter - halfDepth * 0.74,
+            zCenter + halfDepth * 0.74,
+            baseCol,
+            { topColor: tintLinear(baseCol, 1.2, 1.2, 1.25) }
+          );
+          pushBox(
+            emissive,
+            x0 + 0.14,
+            x1 - 0.14,
+            y0 + padH - 0.04,
+            y0 + padH,
+            zCenter - halfDepth * 0.62,
+            zCenter + halfDepth * 0.62,
+            stripCol,
+            { skipS: true, topColor: plateTealBright }
+          );
           break;
         }
 

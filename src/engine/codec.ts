@@ -14,17 +14,23 @@ import {
   type BehaviorRule,
   type BehaviorTrigger,
   type BiomeId,
+  type CustomVoxelSprite,
   type EntityArchetype,
+  type EntityDrop,
   type EntityPlacement,
   type LevelDocV1,
   type PlayerConfig,
+  type VoxelSpriteTarget,
   type WinCondition,
+  type WireColor,
+  type WireLink,
 } from "@/engine/types";
 
 const HASH_PREFIX = "v1=";
 const MAX_COMPRESSED_BYTES = 256 * 1024;
 const MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024;
 const MAX_GRID_CELLS = 256 * 256;
+const CUSTOM_SPRITE_VOXELS = 512;
 
 const BASE64URL_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -44,6 +50,22 @@ const ARCHETYPES_ORDER: readonly EntityArchetype[] = [
   "companion",
   "crystal",
 ];
+const SPRITE_TARGETS_ORDER: readonly VoxelSpriteTarget[] = [
+  "player",
+  "slime",
+  "drone",
+  "bat",
+  "golem",
+  "companion",
+  "crystal",
+];
+const WIRE_COLORS_ORDER: readonly WireColor[] = [
+  "amber",
+  "teal",
+  "crimson",
+  "sky",
+];
+const DROPS_ORDER: readonly EntityDrop[] = ["none", "coin", "key", "heart"];
 const TRIGGERS_ORDER: readonly BehaviorTrigger[] = [
   "always",
   "player_near",
@@ -71,11 +93,22 @@ interface PackedEntityExtras {
   h?: number;
   z?: number;
   b?: PackedBehavior[];
+  bs?: 0 | 1;
+  dr?: number;
 }
 
 type PackedEntity =
   | [number, string, number, number]
   | [number, string, number, number, PackedEntityExtras];
+
+type PackedWire =
+  | [number, number, number, number, number]
+  | [number, number, number, number, number, string];
+
+interface PackedCustomSprite {
+  p: string[];
+  v: number[];
+}
 
 interface PackedPlayer {
   s?: number;
@@ -102,6 +135,8 @@ interface CompactPayloadV1 {
   pl: number[];
   fg?: number[];
   e?: PackedEntity[];
+  wr?: PackedWire[];
+  cs?: Record<string, PackedCustomSprite>;
 }
 
 /**
@@ -252,7 +287,11 @@ export function decodeRleLayer(rle: number[], expectedLen: number): number[] {
   return out;
 }
 
-function isStrictValidRle(rle: unknown, expectedLen: number): rle is number[] {
+function isStrictValidRle(
+  rle: unknown,
+  expectedLen: number,
+  maxCode: number = TileCode.PLATE
+): rle is number[] {
   if (!Array.isArray(rle) || rle.length % 2 !== 0) return false;
   let total = 0;
   for (let i = 0; i < rle.length; i += 2) {
@@ -264,7 +303,7 @@ function isStrictValidRle(rle: unknown, expectedLen: number): rle is number[] {
       !Number.isInteger(code) ||
       !Number.isInteger(run) ||
       code < 0 ||
-      code > TileCode.TORCH ||
+      code > maxCode ||
       run <= 0
     ) {
       return false;
@@ -352,6 +391,13 @@ function packEntity(entity: EntityPlacement): PackedEntity {
       rule.enabled ? 1 : 0,
     ]);
   }
+  if (entity.isBoss !== undefined) {
+    extras.bs = entity.isBoss ? 1 : 0;
+  }
+  if (entity.drop !== undefined) {
+    const dropIdx = DROPS_ORDER.indexOf(entity.drop);
+    if (dropIdx >= 0) extras.dr = dropIdx;
+  }
 
   if (Object.keys(extras).length > 0) {
     return [archIdx, entity.id, entity.x, entity.y, extras];
@@ -436,11 +482,133 @@ function unpackEntities(packed: unknown): EntityPlacement[] | null {
         }
         overrides.behaviors = behaviors;
       }
+      if (ex.bs !== undefined) {
+        if (ex.bs !== 0 && ex.bs !== 1) return null;
+        overrides.isBoss = ex.bs === 1;
+      }
+      if (ex.dr !== undefined) {
+        if (
+          typeof ex.dr !== "number" ||
+          !Number.isInteger(ex.dr) ||
+          ex.dr < 0 ||
+          ex.dr >= DROPS_ORDER.length
+        ) {
+          return null;
+        }
+        overrides.drop = DROPS_ORDER[ex.dr];
+      }
     }
 
-    out.push(createEntity(archetype, x, y, overrides));
+    const entity = createEntity(archetype, x, y, overrides);
+    if (overrides.isBoss !== undefined) entity.isBoss = overrides.isBoss;
+    if (overrides.drop !== undefined) entity.drop = overrides.drop;
+    out.push(entity);
   }
   return out;
+}
+
+function packWires(wires: WireLink[] | undefined): PackedWire[] | undefined {
+  if (!wires || wires.length === 0) return undefined;
+  return wires.map((w) => {
+    const colorIdx = Math.max(0, WIRE_COLORS_ORDER.indexOf(w.color));
+    const defaultId = `w_${w.from.x}_${w.from.y}_${w.to.x}_${w.to.y}`;
+    if (w.id && w.id !== defaultId) {
+      return [w.from.x, w.from.y, w.to.x, w.to.y, colorIdx, w.id];
+    }
+    return [w.from.x, w.from.y, w.to.x, w.to.y, colorIdx];
+  });
+}
+
+function unpackWires(packed: unknown): WireLink[] | undefined | null {
+  if (packed === undefined) return undefined;
+  if (!Array.isArray(packed) || packed.length > 64) return null;
+
+  const out: WireLink[] = [];
+  for (const item of packed) {
+    if (!Array.isArray(item) || (item.length !== 5 && item.length !== 6)) {
+      return null;
+    }
+    const [fx, fy, tx, ty, colorIdx, customId] = item;
+    if (
+      typeof fx !== "number" ||
+      typeof fy !== "number" ||
+      typeof tx !== "number" ||
+      typeof ty !== "number" ||
+      typeof colorIdx !== "number" ||
+      !Number.isInteger(fx) ||
+      !Number.isInteger(fy) ||
+      !Number.isInteger(tx) ||
+      !Number.isInteger(ty) ||
+      !Number.isInteger(colorIdx) ||
+      colorIdx < 0 ||
+      colorIdx >= WIRE_COLORS_ORDER.length
+    ) {
+      return null;
+    }
+    if (customId !== undefined && (typeof customId !== "string" || customId.length === 0)) {
+      return null;
+    }
+    const id = customId ?? `w_${fx}_${fy}_${tx}_${ty}`;
+    out.push({
+      id,
+      from: { x: fx, y: fy },
+      to: { x: tx, y: ty },
+      color: WIRE_COLORS_ORDER[colorIdx],
+    });
+  }
+  return out;
+}
+
+function packCustomSprites(
+  sprites: Partial<Record<VoxelSpriteTarget, CustomVoxelSprite>> | undefined
+): Record<string, PackedCustomSprite> | undefined {
+  if (!sprites) return undefined;
+  const out: Record<string, PackedCustomSprite> = {};
+  for (const target of SPRITE_TARGETS_ORDER) {
+    const sp = sprites[target];
+    if (!sp) continue;
+    out[target] = {
+      p: sp.palette.slice(),
+      v: encodeRleLayer(sp.voxels),
+    };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function unpackCustomSprites(
+  packed: unknown
+): Partial<Record<VoxelSpriteTarget, CustomVoxelSprite>> | undefined | null {
+  if (packed === undefined) return undefined;
+  if (typeof packed !== "object" || packed === null || Array.isArray(packed)) {
+    return null;
+  }
+  const raw = packed as Record<string, unknown>;
+  const out: Partial<Record<VoxelSpriteTarget, CustomVoxelSprite>> = {};
+  let count = 0;
+
+  for (const [key, val] of Object.entries(raw)) {
+    if (!SPRITE_TARGETS_ORDER.includes(key as VoxelSpriteTarget)) return null;
+    if (typeof val !== "object" || val === null || Array.isArray(val)) return null;
+    const sp = val as Record<string, unknown>;
+    if (
+      !Array.isArray(sp.p) ||
+      sp.p.length > 16 ||
+      !sp.p.every((c) => typeof c === "string" && c.length > 0 && c.length <= 32)
+    ) {
+      return null;
+    }
+    if (!isStrictValidRle(sp.v, CUSTOM_SPRITE_VOXELS, 16)) {
+      return null;
+    }
+    out[key as VoxelSpriteTarget] = {
+      size: 8,
+      palette: sp.p as string[],
+      voxels: decodeRleLayer(sp.v, CUSTOM_SPRITE_VOXELS),
+    };
+    count++;
+  }
+
+  return count > 0 ? out : undefined;
 }
 
 /**
@@ -474,6 +642,14 @@ export function encodeLevelToHash(level: LevelDocV1): string {
   }
   if (level.entities.length > 0) {
     payload.e = level.entities.map(packEntity);
+  }
+  const packedWires = packWires(level.wires);
+  if (packedWires) {
+    payload.wr = packedWires;
+  }
+  const packedSprites = packCustomSprites(level.customSprites);
+  if (packedSprites) {
+    payload.cs = packedSprites;
   }
 
   const jsonBytes = strToU8(JSON.stringify(payload));
@@ -549,6 +725,12 @@ export function decodeLevelFromHash(hash: string): LevelDocV1 | null {
     const entities = unpackEntities(raw.e);
     if (entities === null) return null;
 
+    const wires = unpackWires(raw.wr);
+    if (wires === null) return null;
+
+    const customSprites = unpackCustomSprites(raw.cs);
+    if (customSprites === null) return null;
+
     const reconstructed: LevelDocV1 = {
       v: 1,
       id: typeof raw.i === "string" ? raw.i : "",
@@ -572,6 +754,8 @@ export function decodeLevelFromHash(hash: string): LevelDocV1 | null {
       },
       entities,
       updatedAt: typeof raw.u === "number" ? raw.u : 0,
+      ...(wires !== undefined ? { wires } : {}),
+      ...(customSprites !== undefined ? { customSprites } : {}),
     };
 
     const validated = parseAndMigrateLevel(reconstructed);
@@ -660,6 +844,47 @@ export function computeLevelFingerprint(level: LevelDocV1): string {
       mixFloat(b.param);
       mixInt(b.enabled ? 1 : 0);
     }
+    mixInt(e.isBoss ? 1 : 0);
+    mixStr(e.drop ?? "none");
+  }
+
+  const wires = level.wires ?? [];
+  mixInt(wires.length);
+  for (let i = 0; i < wires.length; i++) {
+    const w = wires[i];
+    mixStr(w.id);
+    mixInt(w.from.x);
+    mixInt(w.from.y);
+    mixInt(w.to.x);
+    mixInt(w.to.y);
+    mixStr(w.color);
+  }
+
+  const sprites = level.customSprites;
+  if (sprites) {
+    let spriteCount = 0;
+    for (const target of SPRITE_TARGETS_ORDER) {
+      if (sprites[target]) spriteCount++;
+    }
+    mixInt(spriteCount);
+    for (const target of SPRITE_TARGETS_ORDER) {
+      const sp = sprites[target];
+      if (!sp) continue;
+      mixStr(target);
+      mixInt(sp.size);
+      mixInt(sp.palette.length);
+      for (let i = 0; i < sp.palette.length; i++) {
+        mixStr(sp.palette[i]);
+      }
+      mixInt(sp.voxels.length);
+      for (let i = 0; i < sp.voxels.length; i++) {
+        const v = sp.voxels[i];
+        h1 = Math.imul(h1 ^ v, FNV_PRIME);
+        h2 = Math.imul(h2 ^ (v ^ (i & 0xff)), FNV_PRIME);
+      }
+    }
+  } else {
+    mixInt(0);
   }
 
   return (

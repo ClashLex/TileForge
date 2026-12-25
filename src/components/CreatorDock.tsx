@@ -2,7 +2,9 @@
 
 import React, { useEffect, useState } from "react";
 import {
+  Cable,
   Eraser,
+  MousePointer2,
   Paintbrush,
   PaintBucket,
   Pipette,
@@ -196,6 +198,126 @@ export function TileVoxelIcon({
           />
         </svg>
       );
+    case "switch_onoff":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="17" rx="2.5" fill="#1e293b" />
+          <path d="M5.5 4h6.5v17H5.5A2.5 2.5 0 0 1 3 18.5v-12A2.5 2.5 0 0 1 5.5 4z" fill="#dc2626" />
+          <path d="M12 4h6.5A2.5 2.5 0 0 1 21 6.5v12a2.5 2.5 0 0 1-2.5 2.5H12V4z" fill="#0284c7" />
+          <circle cx="7.5" cy="12.5" r="2.2" fill="#fee2e2" />
+          <rect x="15.4" y="10.2" width="2.2" height="4.6" rx="1" fill="#e0f2fe" />
+          <rect x="3" y="4" width="18" height="17" rx="2.5" fill="none" stroke="rgba(255,255,255,0.28)" strokeWidth="1" />
+        </svg>
+      );
+    case "phase_red":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="17" rx="2.5" fill="#dc2626" />
+          <rect x="6" y="7" width="12" height="11" rx="1.5" fill="#991b1b" stroke="#fca5a5" strokeWidth="1.2" strokeDasharray="3 2" />
+          <circle cx="12" cy="12.5" r="2.2" fill="#fecaca" />
+        </svg>
+      );
+    case "phase_blue":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="17" rx="2.5" fill="#0284c7" />
+          <rect x="6" y="7" width="12" height="11" rx="1.5" fill="#075985" stroke="#7dd3fc" strokeWidth="1.2" strokeDasharray="3 2" />
+          <rect x="10" y="10.5" width="4" height="4" rx="0.8" fill="#e0f2fe" />
+        </svg>
+      );
+    case "spike":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2.5" y="18" width="19" height="3" rx="1" fill="#334155" />
+          <polygon points="3.5,18 6.5,6.5 9.5,18" fill="#cbd5e1" />
+          <polygon points="9,18 12,5 15,18" fill="#e2e8f0" />
+          <polygon points="14.5,18 17.5,6.5 20.5,18" fill="#cbd5e1" />
+          <polygon points="11.1,8.8 12,5 12.9,8.8" fill="#f87171" />
+          <polygon points="5.7,9.8 6.5,6.5 7.3,9.8" fill="#f87171" />
+          <polygon points="16.7,9.8 17.5,6.5 18.3,9.8" fill="#f87171" />
+        </svg>
+      );
+    case "conveyor_r":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2.5" y="6.5" width="19" height="12" rx="4" fill="#334155" stroke="#64748b" strokeWidth="1.2" />
+          <path d="M7.5 9.5l3 3-3 3M13 9.5l3 3-3 3" stroke="#f59e0b" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+          <circle cx="6" cy="12.5" r="1.3" fill="#94a3b8" />
+          <circle cx="18" cy="12.5" r="1.3" fill="#94a3b8" />
+        </svg>
+      );
+    case "conveyor_l":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2.5" y="6.5" width="19" height="12" rx="4" fill="#334155" stroke="#64748b" strokeWidth="1.2" />
+          <path d="M16.5 9.5l-3 3 3 3M11 9.5l-3 3 3 3" stroke="#2dd4bf" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+          <circle cx="6" cy="12.5" r="1.3" fill="#94a3b8" />
+          <circle cx="18" cy="12.5" r="1.3" fill="#94a3b8" />
+        </svg>
+      );
+    case "rail":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2" y="10.2" width="20" height="3.6" rx="1.2" fill="#94a3b8" />
+          <rect x="2" y="10.2" width="20" height="1.4" rx="0.7" fill="#e2e8f0" />
+          <rect x="5" y="8" width="2.4" height="8" rx="0.8" fill="#475569" />
+          <rect x="10.8" y="8" width="2.4" height="8" rx="0.8" fill="#475569" />
+          <rect x="16.6" y="8" width="2.4" height="8" rx="0.8" fill="#475569" />
+          <circle cx="6.2" cy="12" r="0.9" fill="#38bdf8" />
+          <circle cx="17.8" cy="12" r="0.9" fill="#38bdf8" />
+        </svg>
+      );
+    case "plate":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="17" width="18" height="4" rx="1.2" fill="#475569" />
+          <rect x="5" y="13.5" width="14" height="3.8" rx="1.2" fill="#2dd4bf" />
+          <rect x="7" y="14.2" width="10" height="1.3" rx="0.6" fill="#ccfbf1" />
+          <path d="M12 5.5v5.5m0 0l-2.6-2.4M12 11l2.6-2.4" stroke="#94a3b8" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        </svg>
+      );
+    case "checkpoint":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="5" y="18.5" width="14" height="2.6" rx="1" fill="#334155" />
+          <rect x="10.8" y="7" width="2.4" height="12" rx="1" fill="#cbd5e1" />
+          <polygon points="12,3 17,8 12,13 7,8" fill="#10b981" />
+          <polygon points="12,5 14.8,8 12,11 9.2,8" fill="#a7f3d0" />
+        </svg>
+      );
+    case "key":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="8" cy="12" r="4.5" fill="none" stroke="#fbbf24" strokeWidth="2.6" />
+          <circle cx="8" cy="12" r="1.4" fill="#fde68a" />
+          <path d="M12.2 12h8.3M17 12v3.2M20 12v2.4" stroke="#f59e0b" strokeWidth="2.4" strokeLinecap="round" />
+        </svg>
+      );
+    case "lock_door":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3.5" y="3.5" width="17" height="17.5" rx="2.2" fill="#92400e" stroke="#fbbf24" strokeWidth="1.5" />
+          <rect x="6" y="6" width="12" height="12.5" rx="1.2" fill="#78350f" />
+          <circle cx="12" cy="11" r="2.2" fill="#fde047" />
+          <path d="M11.1 12.6h1.8l.6 3.4h-3z" fill="#fde047" />
+        </svg>
+      );
+    case "power_boots":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M7 5h6v8.5l5 1.8a2 2 0 0 1 1.3 1.9V19H6.5V5.5A.5.5 0 0 1 7 5z" fill="#0284c7" />
+          <rect x="6.5" y="17.2" width="12.8" height="2.6" rx="1" fill="#38bdf8" />
+          <path d="M4 9.5l3-1.5v3.5l-3 1.5z" fill="#bae6fd" />
+          <path d="M8.5 8h3.5M8.5 11h3.5" stroke="#e0f2fe" strokeWidth="1.3" strokeLinecap="round" />
+        </svg>
+      );
+    case "power_shield":
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3l7.5 3v5.5c0 4.8-3.1 8.4-7.5 9.8-4.4-1.4-7.5-5-7.5-9.8V6L12 3z" fill="#059669" stroke="#6ee7b7" strokeWidth="1.4" />
+          <path d="M12 5.6l5 2v3.9c0 3.4-2.1 6-5 7.1V5.6z" fill="#34d399" opacity="0.45" />
+        </svg>
+      );
     case "empty":
     default:
       return (
@@ -324,7 +446,12 @@ const TOOL_BUTTONS: {
   { id: "line", domId: "tool-line-btn", label: "Line", shortcut: "L", Icon: Slash },
   { id: "fill", domId: "tool-fill-btn", label: "Fill", shortcut: "G", Icon: PaintBucket },
   { id: "eyedropper", domId: "tool-eyedropper-btn", label: "Pick", shortcut: "I", Icon: Pipette },
+  { id: "select", domId: "tool-select-btn", label: "Select / Inspect", shortcut: "V", Icon: MousePointer2 },
+  { id: "wire", domId: "tool-wire-btn", label: "Wire Contraptions", shortcut: "W", Icon: Cable },
 ];
+
+const BLOCK_ITEMS = TILE_CATALOG.filter((item) => item.category !== "gizmos");
+const GIZMO_ITEMS = TILE_CATALOG.filter((item) => item.category === "gizmos");
 
 export default function CreatorDock() {
   const mode = useEditorStore((s) => s.mode);
@@ -334,18 +461,33 @@ export default function CreatorDock() {
   const activeEntity = useEditorStore((s) => s.activeEntity);
   const brushSize = useEditorStore((s) => s.brushSize);
   const hoverCell = useEditorStore((s) => s.hoverCell);
+  const wireDraftFrom = useEditorStore((s) => s.wireDraftFrom);
   const setActiveTool = useEditorStore((s) => s.setActiveTool);
   const setBrushSize = useEditorStore((s) => s.setBrushSize);
   const selectTile = useEditorStore((s) => s.selectTile);
   const selectEntity = useEditorStore((s) => s.selectEntity);
 
-  const [tab, setTab] = useState<"blocks" | "entities">("blocks");
+  const [tab, setTab] = useState<"blocks" | "gizmos" | "entities">("blocks");
 
   useEffect(() => {
     if (activeTool === "entity") {
       setTab("entities");
     }
   }, [activeTool]);
+
+  useEffect(() => {
+    if (
+      activeTool === "entity" ||
+      activeTool === "select" ||
+      activeTool === "wire" ||
+      activeTile === "empty"
+    ) {
+      return;
+    }
+    const item = TILE_CATALOG.find((t) => t.id === activeTile);
+    if (!item) return;
+    setTab(item.category === "gizmos" ? "gizmos" : "blocks");
+  }, [activeTile, activeTool]);
 
   if (mode === "play") return null;
 
@@ -362,13 +504,31 @@ export default function CreatorDock() {
       ? "Erase"
       : currentTileItem?.label ?? activeTile;
 
+  const activeTileItems = tab === "gizmos" ? GIZMO_ITEMS : BLOCK_ITEMS;
+
   return (
     <div className="dock-wrap">
       <div className="dock-readout">
-        <strong>{toolLabel}</strong> · {activeSelectionLabel} ·{" "}
-        <strong>{activeLayer.toUpperCase()}</strong> ·{" "}
-        {hoverCell ? `cell ${hoverCell.x}, ${hoverCell.y}` : "L-Drag Paint"} ·{" "}
-        R-Drag Erase · Space Pan · Hold Q Wheel · Tab Play
+        {activeTool === "wire" ? (
+          <>
+            <strong>Wire Mode</strong> ·{" "}
+            {wireDraftFrom
+              ? `From (${wireDraftFrom.x}, ${wireDraftFrom.y}) → Click target (Gate/Phase)`
+              : "Click sensor (Plate/Switch) then target (Gate/Phase)"}{" "}
+            · Right-click to clear wire
+          </>
+        ) : activeTool === "select" ? (
+          <>
+            <strong>Select Mode</strong> · Click any actor to edit rules &amp; boss settings
+          </>
+        ) : (
+          <>
+            <strong>{toolLabel}</strong> · {activeSelectionLabel} ·{" "}
+            <strong>{activeLayer.toUpperCase()}</strong> ·{" "}
+            {hoverCell ? `cell ${hoverCell.x}, ${hoverCell.y}` : "L-Drag Paint"} ·{" "}
+            R-Drag Erase · Space Pan · Hold Q Wheel · Tab Play
+          </>
+        )}
       </div>
 
       <div className="creator-dock float-bar" role="toolbar" aria-label="Creator dock">
@@ -384,7 +544,14 @@ export default function CreatorDock() {
               aria-pressed={activeTool === id}
               onClick={() => {
                 setActiveTool(id);
-                if (id !== "entity" && id !== "eraser" && id !== "eyedropper") {
+                if (
+                  id !== "entity" &&
+                  id !== "eraser" &&
+                  id !== "eyedropper" &&
+                  id !== "select" &&
+                  id !== "wire" &&
+                  tab === "entities"
+                ) {
                   setTab("blocks");
                 }
               }}
@@ -431,6 +598,16 @@ export default function CreatorDock() {
             Blocks
           </button>
           <button
+            id="cat-gizmos-btn"
+            type="button"
+            role="tab"
+            className={`seg-btn${tab === "gizmos" ? " active" : ""}`}
+            aria-selected={tab === "gizmos"}
+            onClick={() => setTab("gizmos")}
+          >
+            Gizmos
+          </button>
+          <button
             id="cat-entities-btn"
             type="button"
             role="tab"
@@ -444,11 +621,19 @@ export default function CreatorDock() {
 
         <div className="divider-v" />
 
-        <div className="palette-row" role="group" aria-label={tab === "blocks" ? "Blocks" : "Entities"}>
-          {tab === "blocks"
-            ? TILE_CATALOG.map((item) => {
+        <div
+          className="palette-row"
+          role="group"
+          aria-label={
+            tab === "blocks" ? "Blocks" : tab === "gizmos" ? "Gizmos" : "Entities"
+          }
+        >
+          {tab !== "entities"
+            ? activeTileItems.map((item) => {
                 const isSelected =
                   activeTool !== "entity" &&
+                  activeTool !== "select" &&
+                  activeTool !== "wire" &&
                   (item.id === "empty"
                     ? activeTool === "eraser" || activeTile === "empty"
                     : activeTool !== "eraser" && activeTile === item.id);

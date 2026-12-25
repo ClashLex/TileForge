@@ -4,9 +4,12 @@ import React, { useState } from "react";
 import { Command } from "cmdk";
 import {
   Box,
+  Cable,
   FolderOpen,
   Footprints,
   Grid3x3,
+  MousePointer2,
+  Palette,
   Play,
   Redo2,
   RotateCcw,
@@ -35,6 +38,8 @@ export default function CommandPalette() {
   const shuffleStage = useEditorStore((s) => s.shuffleStage);
   const openShareModal = useEditorStore((s) => s.openShareModal);
   const openProjectsDrawer = useEditorStore((s) => s.openProjectsDrawer);
+  const openVoxelPainter = useEditorStore((s) => s.openVoxelPainter);
+  const setActiveTool = useEditorStore((s) => s.setActiveTool);
   const resetFlatFloor = useEditorStore((s) => s.resetFlatFloor);
   const toggleGhostTrail = useEditorStore((s) => s.toggleGhostTrail);
   const toggleJumpRuler = useEditorStore((s) => s.toggleJumpRuler);
@@ -205,6 +210,41 @@ export default function CommandPalette() {
               </Command.Item>
 
               <Command.Item
+                value="Open Voxel Painter"
+                keywords={["voxel", "sprite", "model", "paint", "custom", "8x8"]}
+                onSelect={() => run(() => openVoxelPainter(true))}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+                  <Palette size={14} />
+                  Open Voxel Painter
+                </span>
+              </Command.Item>
+
+              <Command.Item
+                value="Select / Inspect Tool"
+                keywords={["select", "inspect", "entity", "rules", "boss"]}
+                onSelect={() => run(() => setActiveTool("select"))}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+                  <MousePointer2 size={14} />
+                  Select / Inspect Tool
+                </span>
+                <span className="kbd">V</span>
+              </Command.Item>
+
+              <Command.Item
+                value="Wire Contraptions Tool"
+                keywords={["wire", "signal", "logic", "plate", "gate", "connect"]}
+                onSelect={() => run(() => setActiveTool("wire"))}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+                  <Cable size={14} />
+                  Wire Contraptions Tool
+                </span>
+                <span className="kbd">W</span>
+              </Command.Item>
+
+              <Command.Item
                 value="Undo"
                 disabled={!canUndo}
                 onSelect={() => run(() => undo())}
@@ -230,11 +270,11 @@ export default function CommandPalette() {
             </Command.Group>
 
             <Command.Group heading="Blocks">
-              {TILE_CATALOG.map((item) => (
+              {TILE_CATALOG.filter((item) => item.category !== "gizmos").map((item) => (
                 <Command.Item
                   key={item.id}
                   value={`Block ${item.label}`}
-                  keywords={[item.id, item.shortLabel, item.category]}
+                  keywords={[item.id, item.shortLabel, item.category, item.description]}
                   onSelect={() => run(() => selectTile(item.id))}
                 >
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
@@ -242,6 +282,23 @@ export default function CommandPalette() {
                     {item.label}
                   </span>
                   {item.key ? <span className="kbd">{item.key}</span> : null}
+                </Command.Item>
+              ))}
+            </Command.Group>
+
+            <Command.Group heading="Gizmos & Power-Ups">
+              {TILE_CATALOG.filter((item) => item.category === "gizmos").map((item) => (
+                <Command.Item
+                  key={item.id}
+                  value={`Gizmo ${item.label}`}
+                  keywords={[item.id, item.shortLabel, item.category, item.description, "gizmo"]}
+                  onSelect={() => run(() => selectTile(item.id))}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+                    <TileVoxelIcon id={item.id} size={18} />
+                    {item.label}
+                  </span>
+                  <span className="choice-sub">Gizmo</span>
                 </Command.Item>
               ))}
             </Command.Group>

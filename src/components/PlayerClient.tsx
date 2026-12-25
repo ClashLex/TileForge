@@ -337,7 +337,7 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
 
       hudAccum += dt;
       const snap = getPlayHudSnapshot(sim);
-      const key = `${snap.hp}|${snap.score}|${snap.gemsGot}|${snap.hostilesDefeated}|${snap.dashReady}|${snap.ended}|${snap.won}`;
+      const key = `${snap.hp}|${snap.score}|${snap.gemsGot}|${snap.hostilesDefeated}|${snap.dashReady}|${snap.ended}|${snap.won}|${snap.keys ?? 0}|${snap.hasDoubleJump ? 1 : 0}|${snap.hasShield ? 1 : 0}|${snap.boss ? `${snap.boss.hp}:${snap.boss.enraged ? 1 : 0}` : "none"}`;
       if (key !== lastHudKey || hudAccum >= 0.1) {
         lastHudKey = key;
         hudAccum = 0;

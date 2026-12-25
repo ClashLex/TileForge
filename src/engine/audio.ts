@@ -182,7 +182,9 @@ export function playSimEvent(ev: SimEvent): void {
 
   switch (ev.type) {
     case "jump":
-      if (ev.wall) {
+      if (ev.doubleJump) {
+        playZzfx([0.72, 0.03, 420, 0.004, 0.04, 0.11, 0, 1.0, 22, 0, 140, 0.04]);
+      } else if (ev.wall) {
         playZzfx([0.65, 0.04, 340, 0.005, 0.04, 0.09, 1, 1.3, 18]);
       } else {
         playZzfx([0.7, 0.04, 240, 0.005, 0.04, 0.11, 0, 1.1, 16]);
@@ -263,6 +265,45 @@ export function playSimEvent(ev: SimEvent): void {
       break;
     case "chime":
       playZzfx([0.5, 0.02, 880, 0.008, 0.05, 0.28, 0, 0.8, 0, 0, 220, 0.06]);
+      break;
+    case "switch_toggle":
+      playZzfx([
+        0.7,
+        0.02,
+        ev.onOffState ? 520 : 380,
+        0.002,
+        0.03,
+        0.08,
+        1,
+        1.1,
+        ev.onOffState ? 14 : -12,
+      ]);
+      break;
+    case "checkpoint":
+      playTone(440, 0.1, "triangle", 0.08);
+      setTimeout(() => playTone(554.37, 0.1, "triangle", 0.08), 70);
+      setTimeout(() => playTone(659.25, 0.18, "sine", 0.09), 140);
+      break;
+    case "key_pickup":
+      playZzfx([0.75, 0.02, 880, 0.004, 0.05, 0.16, 0, 0.85, 6, 0, 360, 0.05]);
+      break;
+    case "door_unlock":
+      playZzfx([0.75, 0.03, 280, 0.005, 0.06, 0.18, 1, 1.2, 16, 0, 220, 0.06]);
+      break;
+    case "powerup":
+      if (ev.kind === "boots") {
+        playTone(523.25, 0.08, "triangle", 0.08, 659.25);
+        setTimeout(() => playTone(783.99, 0.15, "sine", 0.09, 1046.5), 65);
+      } else {
+        playTone(440, 0.09, "sine", 0.08, 587.33);
+        setTimeout(() => playTone(659.25, 0.18, "triangle", 0.09, 880), 70);
+      }
+      break;
+    case "shield_break":
+      playZzfx([0.8, 0.05, 520, 0.003, 0.05, 0.16, 4, 1.4, -22, 0, -140, 0.05, 0, 0.6]);
+      break;
+    case "boss_enrage":
+      playZzfx([0.9, 0.04, 150, 0.01, 0.12, 0.28, 2, 1.5, -8, 0, 90, 0.09, 0, 0.4]);
       break;
     case "burst_fx":
       // Visual-only particle event; intentionally silent to prevent audio spam.

@@ -14,6 +14,7 @@ import {
   applySquashStretch,
   createActorLibrary,
   type ActorLibrary,
+  type AnimatedTileKind,
 } from "@/engine/renderer/actorBuilder";
 import {
   LAYER_DEPTH,
@@ -21,6 +22,7 @@ import {
   buildChunkGeometryData,
   createThreeEmissiveGeometryFromChunkData,
   createThreeGeometryFromChunkData,
+  type PhaseMeshState,
 } from "@/engine/renderer/chunkMesher";
 import type {
   ITileForgeEngine,
@@ -31,6 +33,8 @@ import {
   CHUNK_SIZE,
   TileCode,
   type BiomeDef,
+  type CustomVoxelSprite,
+  type EntityArchetype,
   type EntityPlacement,
   type GhostSample,
   type GridPoint,
@@ -41,6 +45,9 @@ import {
   type SimWorld,
   type TileType,
   type TiltPreset,
+  type VoxelSpriteTarget,
+  type WireColor,
+  type WireLink,
 } from "@/engine/types";
 
 const LAYER_IDS: readonly LayerId[] = ["bg", "play", "fg"];
@@ -58,9 +65,43 @@ const TILT_PRESETS: Record<TiltPreset, { yaw: number; pitch: number }> = {
   flat: { yaw: 0, pitch: 2 },
 };
 
+const WIRE_COLOR_HEX: Record<WireColor, number> = {
+  amber: 0xf59e0b,
+  teal: 0x2dd4bf,
+  crimson: 0xef4444,
+  sky: 0x38bdf8,
+};
+
 const TILE_COLOR_MAP: Map<string, number> = new Map(
   TILE_CATALOG.map((item) => [item.id, parseInt(item.accentColor.slice(1), 16)])
 );
+
+function hasFilledVoxels(sprite?: CustomVoxelSprite): boolean {
+  if (!sprite || !sprite.voxels || sprite.voxels.length === 0) return false;
+  for (let i = 0; i < sprite.voxels.length; i++) {
+    if (sprite.voxels[i] > 0) return true;
+  }
+  return false;
+}
+
+function isCollectibleAnimCode(code: number): boolean {
+  return (
+    code === TileCode.COIN ||
+    code === TileCode.KEY ||
+    code === TileCode.POWER_BOOTS ||
+    code === TileCode.POWER_SHIELD
+  );
+}
+
+function isPhaseSensitiveCode(code: number): boolean {
+  return (
+    code === TileCode.PHASE_RED ||
+    code === TileCode.PHASE_BLUE ||
+    code === TileCode.SWITCH_ONOFF ||
+    code === TileCode.CONVEYOR_R ||
+    code === TileCode.CONVEYOR_L
+  );
+}
 
 interface ChunkEntry {
   cx: number;
@@ -73,9 +114,15 @@ interface AnimTileEntry {
   idx: number;
   gx: number;
   gy: number;
-  kind: "coin" | "portal" | "spawn" | "torch";
+  kind: AnimatedTileKind;
   group: THREE.Group;
   phase: number;
+}
+
+interface WireVisualEntry {
+  tubeMat: THREE.MeshBasicMaterial;
+  portMats: THREE.MeshBasicMaterial[];
+  baseColor: number;
 }
 
 interface PlacementPop {
@@ -213,11 +260,28 @@ export class TileForgeEngine implements ITileForgeEngine {
 
   // Actors & dynamic play visuals
   private readonly entityGroup = new THREE.Group();
-  private readonly entityMeshes = new Map<string, { group: THREE.Group; archetype: string; color: string }>();
+  private readonly entityMeshes = new Map<
+    string,
+    {
+      group: THREE.Group;
+      archetype: string;
+      color: string;
+      isBoss: boolean;
+      customSprite: CustomVoxelSprite | undefined;
+    }
+  >();
   private playerMesh: THREE.Group | null = null;
   private playerMeshColor = "";
+  private playerMeshCustomSprite: CustomVoxelSprite | undefined = undefined;
+  private playerShieldBubble: THREE.Group | null = null;
   private playerSquashY = 1;
   private playerSquashVel = 0;
+
+  // Phase 2 spatial signal wires (visible in both Build and Play modes)
+  private readonly wireGroup = new THREE.Group();
+  private readonly wireEntries = new Map<string, WireVisualEntry>();
+  private currentWires: WireLink[] = [];
+  private customSprites: Partial<Record<VoxelSpriteTarget, CustomVoxelSprite>> = {};
 
   private readonly shotGeometry: THREE.BoxGeometry;
   private readonly shotMaterial: THREE.MeshBasicMaterial;
@@ -249,6 +313,9 @@ export class TileForgeEngine implements ITileForgeEngine {
   private readonly ghostGroup = new THREE.Group();
   private readonly jumpArcGroup = new THREE.Group();
   private readonly testPinGroup = new THREE.Group();
+  private readonly wireDraftGroup = new THREE.Group();
+  private readonly selectedEntityGroup = new THREE.Group();
+  private selectedEntityId: string | null = null;
 
   // State mirrors for clean context-restore & mode switches
   private currentLevel: LevelDocV1 | null = null;
@@ -272,6 +339,10 @@ export class TileForgeEngine implements ITileForgeEngine {
 
   private appliedPlayHidden = new Set<number>();
   private appliedCoinHidden = new Set<number>();
+  private appliedOnOffState = true;
+  private appliedPoweredCells = new Set<number>();
+  private appliedPressedPlates = new Set<number>();
+  private activeCheckpointIdx = -1;
 
   // Camera rig state
   private targetYaw = TILT_PRESETS.classic.yaw;
@@ -545,10 +616,14 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.previewInstanced.count = 0;
     this.hoverGroup.add(this.previewInstanced);
 
+    this.scene.add(this.wireGroup);
+
     this.overlayGroup.add(this.hoverGroup);
     this.overlayGroup.add(this.ghostGroup);
     this.overlayGroup.add(this.jumpArcGroup);
     this.overlayGroup.add(this.testPinGroup);
+    this.overlayGroup.add(this.wireDraftGroup);
+    this.overlayGroup.add(this.selectedEntityGroup);
     this.scene.add(this.overlayGroup);
 
     this.rebuildHoverWire();
@@ -579,6 +654,10 @@ export class TileForgeEngine implements ITileForgeEngine {
 
     this.appliedPlayHidden.clear();
     this.appliedCoinHidden.clear();
+    this.appliedOnOffState = true;
+    this.appliedPoweredCells.clear();
+    this.appliedPressedPlates.clear();
+    this.activeCheckpointIdx = -1;
     this.clearCrumbleOverlays();
 
     for (const layerId of LAYER_IDS) {
@@ -596,10 +675,16 @@ export class TileForgeEngine implements ITileForgeEngine {
       this.syncLayerAnimTiles(layerId, layerData, level.cols, level.rows);
     }
 
+    this.customSprites = level.customSprites ? { ...level.customSprites } : {};
+    if (this.playerMeshCustomSprite !== this.customSprites.player) {
+      this.disposePlayerMesh();
+    }
     this.syncEntities(level.entities);
+    this.syncWires(level.wires ?? []);
     this.rebuildGhostTrail();
     this.rebuildTestPin();
     this.rebuildJumpArc();
+    this.rebuildSelectedEntityOverlay();
 
     if (isNewStage) {
       this.targetCamX = level.cols * 0.5;
@@ -634,7 +719,14 @@ export class TileForgeEngine implements ITileForgeEngine {
         layerData,
         level.cols,
         level.rows,
-        layer === "play" && this.mode === "play" ? this.appliedPlayHidden : undefined
+        layer === "play" && this.mode === "play" ? this.appliedPlayHidden : undefined,
+        layer === "play" && this.mode === "play"
+          ? {
+              onOffState: this.appliedOnOffState,
+              poweredCells: this.appliedPoweredCells,
+              pressedPlates: this.appliedPressedPlates,
+            }
+          : undefined
       );
     }
 
@@ -677,15 +769,19 @@ export class TileForgeEngine implements ITileForgeEngine {
     for (const ent of entities) {
       keepIds.add(ent.id);
       const existing = this.entityMeshes.get(ent.id);
+      const isBoss = Boolean(ent.isBoss);
+      const customSprite = this.customSprites[ent.archetype];
       if (
         !existing ||
         existing.archetype !== ent.archetype ||
-        existing.color !== ent.color
+        existing.color !== ent.color ||
+        existing.isBoss !== isBoss ||
+        existing.customSprite !== customSprite
       ) {
         if (existing) {
           this.entityGroup.remove(existing.group);
         }
-        const group = this.actors.buildEntity(ent.archetype, ent.color);
+        const group = this.buildEntityGroup(ent.archetype, ent.color, isBoss);
         group.scale.setScalar(ent.size);
         group.userData.baseScale = ent.size;
         this.entityGroup.add(group);
@@ -693,6 +789,8 @@ export class TileForgeEngine implements ITileForgeEngine {
           group,
           archetype: ent.archetype,
           color: ent.color,
+          isBoss,
+          customSprite,
         });
       }
     }
@@ -706,7 +804,148 @@ export class TileForgeEngine implements ITileForgeEngine {
 
     if (this.mode === "build" && this.currentLevel) {
       this.positionBuildModeEntities(this.currentLevel.rows, entities);
+      this.rebuildSelectedEntityOverlay();
     }
+  }
+
+  syncWires(wires: WireLink[]): void {
+    if (this.disposed) return;
+    this.currentWires = wires;
+    this.clearGroupDisposables(this.wireGroup);
+    this.wireEntries.clear();
+
+    if (!this.currentLevel || wires.length === 0) return;
+
+    const rows = this.currentLevel.rows;
+    const z = LAYER_Z.play + 0.66;
+    const portGeo = new THREE.BoxGeometry(0.22, 0.22, 0.14);
+
+    for (let i = 0; i < wires.length; i++) {
+      const w = wires[i];
+      const baseColor = WIRE_COLOR_HEX[w.color] ?? WIRE_COLOR_HEX.amber;
+      const sx = w.from.x + 0.5;
+      const sy = rows - 1 - w.from.y + 0.5;
+      const ex = w.to.x + 0.5;
+      const ey = rows - 1 - w.to.y + 0.5;
+
+      const dist = Math.hypot(ex - sx, ey - sy);
+      const arch = THREE.MathUtils.clamp(dist * 0.22, 0.45, 2.25);
+      const mid = new THREE.Vector3(
+        (sx + ex) * 0.5,
+        (sy + ey) * 0.5 + arch,
+        z + 0.08
+      );
+      const curve = new THREE.QuadraticBezierCurve3(
+        new THREE.Vector3(sx, sy, z),
+        mid,
+        new THREE.Vector3(ex, ey, z)
+      );
+
+      const tubeGeo = new THREE.TubeGeometry(curve, 24, 0.042, 6, false);
+      const tubeMat = new THREE.MeshBasicMaterial({
+        color: baseColor,
+        transparent: true,
+        opacity: this.mode === "play" ? 0.26 : 0.86,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const tube = new THREE.Mesh(tubeGeo, tubeMat);
+      this.wireGroup.add(tube);
+
+      const portMatFrom = new THREE.MeshBasicMaterial({
+        color: baseColor,
+        transparent: true,
+        opacity: this.mode === "play" ? 0.45 : 0.96,
+        toneMapped: false,
+      });
+      const portMatTo = portMatFrom.clone();
+      const pFrom = new THREE.Mesh(portGeo, portMatFrom);
+      pFrom.position.set(sx, sy, z);
+      pFrom.rotation.z = Math.PI / 4;
+      const pTo = new THREE.Mesh(portGeo, portMatTo);
+      pTo.position.set(ex, ey, z);
+      this.wireGroup.add(pFrom, pTo);
+
+      this.wireEntries.set(w.id, {
+        tubeMat,
+        portMats: [portMatFrom, portMatTo],
+        baseColor,
+      });
+    }
+  }
+
+  setWireDraft(
+    from: GridPoint | null,
+    to: GridPoint | null,
+    color: WireColor = "amber"
+  ): void {
+    if (this.disposed) return;
+    this.clearGroupDisposables(this.wireDraftGroup);
+    if (!this.currentLevel || !from || !to) {
+      this.wireDraftGroup.visible = false;
+      return;
+    }
+
+    const rows = this.currentLevel.rows;
+    const z = LAYER_Z.play + 0.70;
+    const hex = WIRE_COLOR_HEX[color] ?? WIRE_COLOR_HEX.amber;
+
+    const sx = from.x + 0.5;
+    const sy = rows - 1 - from.y + 0.5;
+    const ex = to.x + 0.5;
+    const ey = rows - 1 - to.y + 0.5;
+    const dist = Math.hypot(ex - sx, ey - sy);
+    const arch = THREE.MathUtils.clamp(dist * 0.22, 0.45, 2.25);
+
+    const curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(sx, sy, z),
+      new THREE.Vector3((sx + ex) * 0.5, (sy + ey) * 0.5 + arch, z + 0.08),
+      new THREE.Vector3(ex, ey, z)
+    );
+
+    const pts = curve.getPoints(28);
+    const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+    const lineMat = new THREE.LineDashedMaterial({
+      color: hex,
+      dashSize: 0.24,
+      gapSize: 0.14,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const line = new THREE.Line(lineGeo, lineMat);
+    line.computeLineDistances();
+    this.wireDraftGroup.add(line);
+
+    const nodeGeo = new THREE.BoxGeometry(0.26, 0.26, 0.16);
+    const nodeMat = new THREE.MeshBasicMaterial({
+      color: hex,
+      toneMapped: false,
+    });
+    const startNode = new THREE.Mesh(nodeGeo, nodeMat);
+    startNode.position.set(sx, sy, z);
+    startNode.rotation.z = Math.PI / 4;
+    const endNode = new THREE.Mesh(nodeGeo, nodeMat);
+    endNode.position.set(ex, ey, z);
+    this.wireDraftGroup.add(startNode, endNode);
+
+    this.wireDraftGroup.visible = this.mode === "build";
+  }
+
+  setSelectedEntity(entityId: string | null): void {
+    if (this.disposed) return;
+    this.selectedEntityId = entityId;
+    this.rebuildSelectedEntityOverlay();
+  }
+
+  syncCustomSprites(
+    sprites: Partial<Record<VoxelSpriteTarget, CustomVoxelSprite>>
+  ): void {
+    if (this.disposed) return;
+    this.customSprites = { ...sprites };
+    if (this.playerMeshCustomSprite !== this.customSprites.player) {
+      this.disposePlayerMesh();
+    }
+    this.syncEntities(this.currentEntities);
   }
 
   setActiveLayer(layer: LayerId): void {
@@ -770,12 +1009,20 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.overlayGroup.visible = false;
     this.appliedPlayHidden.clear();
     this.appliedCoinHidden.clear();
+    this.appliedOnOffState = true;
+    this.appliedPoweredCells.clear();
+    this.appliedPressedPlates.clear();
+    this.activeCheckpointIdx = -1;
+    this.resetCheckpointVisuals();
     this.clearCrumbleOverlays();
     this.particles.clear();
 
     this.ensurePlayerMesh(sim.playerConfig.color);
     if (this.playerMesh) {
       this.playerMesh.visible = true;
+    }
+    if (this.playerShieldBubble) {
+      this.playerShieldBubble.visible = sim.player.hasShield;
     }
     this.playerSquashY = 1;
     this.playerSquashVel = 0;
@@ -788,6 +1035,8 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.targetZoom = 1.24;
 
     this.syncDynamicPlayTiles(sim, level.layers.play);
+    this.updateWirePlayVisuals(sim);
+    this.updateCheckpointVisuals(sim);
     this.syncPlayEntities(sim, 1);
   }
 
@@ -801,19 +1050,57 @@ export class TileForgeEngine implements ITileForgeEngine {
     if (this.playerMesh) {
       this.playerMesh.visible = false;
     }
+    if (this.playerShieldBubble) {
+      this.playerShieldBubble.visible = false;
+    }
     this.clearCrumbleOverlays();
+    this.resetCheckpointVisuals();
+    this.resetWireBuildVisuals();
 
-    // Restore any chunks touched by hidden crates/crumbles during play.
-    if (this.appliedPlayHidden.size > 0) {
-      const cells: GridPoint[] = [];
-      for (const idx of this.appliedPlayHidden) {
-        cells.push({
-          x: idx % level.cols,
-          y: Math.floor(idx / level.cols),
-        });
+    // Restore any chunks touched by hidden crates/crumbles/doors, phase flips, powered cells, or plates during play.
+    const restoreCells: GridPoint[] = [];
+    for (const idx of this.appliedPlayHidden) {
+      restoreCells.push({
+        x: idx % level.cols,
+        y: Math.floor(idx / level.cols),
+      });
+    }
+    for (const idx of this.appliedPoweredCells) {
+      restoreCells.push({
+        x: idx % level.cols,
+        y: Math.floor(idx / level.cols),
+      });
+    }
+    for (const idx of this.appliedPressedPlates) {
+      restoreCells.push({
+        x: idx % level.cols,
+        y: Math.floor(idx / level.cols),
+      });
+    }
+    if (!this.appliedOnOffState) {
+      const playLayer = level.layers.play;
+      for (let idx = 0; idx < playLayer.length; idx++) {
+        if (isPhaseSensitiveCode(playLayer[idx])) {
+          restoreCells.push({
+            x: idx % level.cols,
+            y: Math.floor(idx / level.cols),
+          });
+        }
       }
-      this.appliedPlayHidden.clear();
-      const dirtyKeys = getDirtyChunksForCells(cells, level.cols, level.rows, CHUNK_SIZE);
+    }
+
+    this.appliedPlayHidden.clear();
+    this.appliedPoweredCells.clear();
+    this.appliedPressedPlates.clear();
+    this.appliedOnOffState = true;
+
+    if (restoreCells.length > 0) {
+      const dirtyKeys = getDirtyChunksForCells(
+        restoreCells,
+        level.cols,
+        level.rows,
+        CHUNK_SIZE
+      );
       for (const key of dirtyKeys) {
         const [cxStr, cyStr] = key.split(",");
         this.rebuildChunk(
@@ -827,7 +1114,7 @@ export class TileForgeEngine implements ITileForgeEngine {
       }
     }
 
-    // Restore hidden coins.
+    // Restore hidden collectible animated tiles (coins, keys, powerups).
     for (const idx of this.appliedCoinHidden) {
       const entry = this.animTiles.play.get(idx);
       if (entry) entry.group.visible = true;
@@ -866,6 +1153,8 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.syncPlayEntities(sim, alpha);
     this.updateShots(sim, alpha);
     this.updateCrumbleOverlays(sim);
+    this.updateWirePlayVisuals(sim);
+    this.updateCheckpointVisuals(sim);
 
     // Player camera tracking with look-ahead & soft stage clamping.
     const px = THREE.MathUtils.lerp(sim.player.prevX, sim.player.x, alpha) + sim.player.w * 0.5;
@@ -1120,6 +1409,10 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.clearGroupDisposables(this.ghostGroup);
     this.clearGroupDisposables(this.jumpArcGroup);
     this.clearGroupDisposables(this.testPinGroup);
+    this.clearGroupDisposables(this.wireGroup);
+    this.clearGroupDisposables(this.wireDraftGroup);
+    this.clearGroupDisposables(this.selectedEntityGroup);
+    this.wireEntries.clear();
 
     if (this.gridLines) {
       this.gridLines.geometry.dispose();
@@ -1369,7 +1662,8 @@ export class TileForgeEngine implements ITileForgeEngine {
     layerData: ArrayLike<number>,
     cols: number,
     rows: number,
-    hiddenTiles?: ReadonlySet<number>
+    hiddenTiles?: ReadonlySet<number>,
+    phaseState?: PhaseMeshState
   ): void {
     const map = this.layerChunks[layerId];
     const parent = this.layerGroups[layerId];
@@ -1395,7 +1689,8 @@ export class TileForgeEngine implements ITileForgeEngine {
       layerId,
       this.currentBiome,
       seed,
-      hiddenTiles
+      hiddenTiles,
+      phaseState
     );
 
     if (data.triangleCount <= 0 && data.emissiveTriangleCount <= 0) {
@@ -1434,9 +1729,7 @@ export class TileForgeEngine implements ITileForgeEngine {
     map.clear();
   }
 
-  private codeToAnimKind(
-    code: number
-  ): "coin" | "portal" | "spawn" | "torch" | null {
+  private codeToAnimKind(code: number): AnimatedTileKind | null {
     switch (code) {
       case TileCode.COIN:
         return "coin";
@@ -1446,6 +1739,14 @@ export class TileForgeEngine implements ITileForgeEngine {
         return "spawn";
       case TileCode.TORCH:
         return "torch";
+      case TileCode.CHECKPOINT:
+        return "checkpoint";
+      case TileCode.KEY:
+        return "key";
+      case TileCode.POWER_BOOTS:
+        return "power_boots";
+      case TileCode.POWER_SHIELD:
+        return "power_shield";
       default:
         return null;
     }
@@ -1550,13 +1851,58 @@ export class TileForgeEngine implements ITileForgeEngine {
     return false;
   }
 
-  private ensurePlayerMesh(colorHex: string): void {
-    if (this.playerMesh && this.playerMeshColor === colorHex) return;
+  private disposePlayerMesh(): void {
     if (this.playerMesh) {
       this.entityGroup.remove(this.playerMesh);
+      this.playerMesh = null;
+      this.playerMeshColor = "";
+      this.playerMeshCustomSprite = undefined;
+      this.playerShieldBubble = null;
     }
-    this.playerMesh = this.actors.buildPlayer(colorHex);
+  }
+
+  private buildEntityGroup(
+    archetype: EntityArchetype,
+    colorHex: string,
+    isBoss: boolean
+  ): THREE.Group {
+    const custom = this.customSprites[archetype];
+    if (hasFilledVoxels(custom) && custom) {
+      const anchorBottom =
+        archetype === "slime" ||
+        archetype === "golem" ||
+        archetype === "companion";
+      const group = this.actors.buildCustomVoxelMesh(custom, anchorBottom);
+      if (isBoss) {
+        this.actors.attachBossCrown(group, anchorBottom ? 0.92 : 0.48);
+      }
+      return group;
+    }
+    return this.actors.buildEntity(archetype, colorHex, isBoss);
+  }
+
+  private ensurePlayerMesh(colorHex: string): void {
+    const custom = this.customSprites.player;
+    if (
+      this.playerMesh &&
+      this.playerMeshColor === colorHex &&
+      this.playerMeshCustomSprite === custom
+    ) {
+      return;
+    }
+    this.disposePlayerMesh();
+    this.playerMesh =
+      hasFilledVoxels(custom) && custom
+        ? this.actors.buildCustomVoxelMesh(custom, true)
+        : this.actors.buildPlayer(colorHex);
     this.playerMeshColor = colorHex;
+    this.playerMeshCustomSprite = custom;
+
+    const bubble = this.actors.buildShieldBubble();
+    bubble.visible = false;
+    this.playerMesh.add(bubble);
+    this.playerShieldBubble = bubble;
+
     this.entityGroup.add(this.playerMesh);
   }
 
@@ -1566,7 +1912,7 @@ export class TileForgeEngine implements ITileForgeEngine {
 
     for (const idx of sim.hiddenTiles) {
       const code = playLayer[idx];
-      if (code === TileCode.COIN) {
+      if (isCollectibleAnimCode(code)) {
         desiredCoinsHidden.add(idx);
       } else {
         desiredSolidHidden.add(idx);
@@ -1578,7 +1924,7 @@ export class TileForgeEngine implements ITileForgeEngine {
       }
     }
 
-    // Diff coins (fast visible toggle, zero chunk rebuild).
+    // Diff animated collectibles (coins, keys, boots, shield — fast visible toggle, zero chunk rebuild).
     for (const idx of desiredCoinsHidden) {
       if (!this.appliedCoinHidden.has(idx)) {
         const entry = this.animTiles.play.get(idx);
@@ -1594,7 +1940,7 @@ export class TileForgeEngine implements ITileForgeEngine {
       }
     }
 
-    // Diff solid tiles (rebuild only affected 16x16 chunk!).
+    // Diff solid tiles, ON/OFF phase state, powered cells, and pressed plates (rebuild only affected 16x16 chunks!).
     const changedCells: GridPoint[] = [];
     for (const idx of desiredSolidHidden) {
       if (!this.appliedPlayHidden.has(idx)) {
@@ -1607,8 +1953,46 @@ export class TileForgeEngine implements ITileForgeEngine {
       }
     }
 
+    if (sim.onOffState !== this.appliedOnOffState) {
+      this.appliedOnOffState = sim.onOffState;
+      for (let idx = 0; idx < playLayer.length; idx++) {
+        if (isPhaseSensitiveCode(playLayer[idx])) {
+          changedCells.push({ x: idx % sim.cols, y: Math.floor(idx / sim.cols) });
+        }
+      }
+    }
+
+    for (const idx of sim.poweredCells) {
+      if (!this.appliedPoweredCells.has(idx)) {
+        changedCells.push({ x: idx % sim.cols, y: Math.floor(idx / sim.cols) });
+      }
+    }
+    for (const idx of this.appliedPoweredCells) {
+      if (!sim.poweredCells.has(idx)) {
+        changedCells.push({ x: idx % sim.cols, y: Math.floor(idx / sim.cols) });
+      }
+    }
+
+    for (const idx of sim.pressedPlates) {
+      if (!this.appliedPressedPlates.has(idx)) {
+        changedCells.push({ x: idx % sim.cols, y: Math.floor(idx / sim.cols) });
+      }
+    }
+    for (const idx of this.appliedPressedPlates) {
+      if (!sim.pressedPlates.has(idx)) {
+        changedCells.push({ x: idx % sim.cols, y: Math.floor(idx / sim.cols) });
+      }
+    }
+
     if (changedCells.length > 0) {
       this.appliedPlayHidden = desiredSolidHidden;
+      this.appliedPoweredCells = new Set(sim.poweredCells);
+      this.appliedPressedPlates = new Set(sim.pressedPlates);
+      const phaseState: PhaseMeshState = {
+        onOffState: sim.onOffState,
+        poweredCells: this.appliedPoweredCells,
+        pressedPlates: this.appliedPressedPlates,
+      };
       const dirtyKeys = getDirtyChunksForCells(
         changedCells,
         sim.cols,
@@ -1624,7 +2008,8 @@ export class TileForgeEngine implements ITileForgeEngine {
           playLayer,
           sim.cols,
           sim.rows,
-          this.appliedPlayHidden
+          this.appliedPlayHidden,
+          phaseState
         );
       }
     }
@@ -1672,9 +2057,17 @@ export class TileForgeEngine implements ITileForgeEngine {
       const ev = events[i];
       switch (ev.type) {
         case "jump":
-          this.playerSquashY = ev.wall ? 1.24 : 1.32;
+          this.playerSquashY = ev.doubleJump ? 1.38 : ev.wall ? 1.24 : 1.32;
           this.playerSquashVel = 0;
-          this.particles.spawnBurst(ev.x, sim.rows - ev.y, 0.1, 6, 0xe2e8f0, 2.8, 0.11);
+          this.particles.spawnBurst(
+            ev.x,
+            sim.rows - ev.y,
+            0.1,
+            ev.doubleJump ? 10 : 6,
+            ev.doubleJump ? 0x38bdf8 : 0xe2e8f0,
+            ev.doubleJump ? 4.2 : 2.8,
+            0.11
+          );
           break;
         case "land": {
           const squash = THREE.MathUtils.clamp(
@@ -1799,6 +2192,69 @@ export class TileForgeEngine implements ITileForgeEngine {
             0.11
           );
           break;
+        // Phase 2 juicy feedback events
+        case "switch_toggle":
+          this.particles.spawnBurst(
+            ev.gx + 0.5,
+            sim.rows - 1 - ev.gy + 0.5,
+            0.3,
+            18,
+            ev.onOffState ? 0xef4444 : 0x38bdf8,
+            5.4,
+            0.14
+          );
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.14);
+          break;
+        case "checkpoint":
+          this.particles.spawnBurst(
+            ev.gx + 0.5,
+            sim.rows - 1 - ev.gy + 0.5,
+            0.3,
+            22,
+            0x34d399,
+            5.8,
+            0.14
+          );
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.10);
+          break;
+        case "key_pickup":
+          this.particles.spawnBurst(ev.x, sim.rows - ev.y, 0.3, 16, 0xfde047, 5.2, 0.14);
+          break;
+        case "door_unlock":
+          this.particles.spawnBurst(
+            ev.gx + 0.5,
+            sim.rows - 1 - ev.gy + 0.5,
+            0.3,
+            22,
+            0xfbbf24,
+            6.2,
+            0.16
+          );
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.20);
+          break;
+        case "powerup":
+          this.playerSquashY = 1.38;
+          this.playerSquashVel = 0;
+          this.particles.spawnBurst(
+            ev.x,
+            sim.rows - ev.y,
+            0.3,
+            20,
+            ev.kind === "boots" ? 0x38bdf8 : 0x34d399,
+            5.6,
+            0.14
+          );
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.12);
+          break;
+        case "shield_break":
+          this.particles.spawnBurst(ev.x, sim.rows - ev.y, 0.32, 24, 0x6ee7b7, 6.8, 0.15);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.26);
+          break;
+        case "boss_enrage":
+          this.particles.spawnBurst(ev.x, sim.rows - ev.y, 0.35, 30, 0xef4444, 7.2, 0.17);
+          this.particles.spawnBurst(ev.x, sim.rows - ev.y, 0.35, 18, 0xfbbf24, 6.0, 0.15);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.38);
+          break;
         default:
           break;
       }
@@ -1823,6 +2279,15 @@ export class TileForgeEngine implements ITileForgeEngine {
       this.playerMesh.rotation.y += (targetRotY - this.playerMesh.rotation.y) * 0.28;
       this.playerMesh.visible =
         p.invulnTimer <= 0 || Math.floor(this.elapsed * 20) % 2 === 0;
+
+      if (this.playerShieldBubble) {
+        this.playerShieldBubble.visible = p.hasShield;
+        if (p.hasShield) {
+          this.playerShieldBubble.rotation.y = this.elapsed * 1.4;
+          const pulse = 1 + Math.sin(this.elapsed * 6) * 0.04;
+          this.playerShieldBubble.scale.setScalar(pulse);
+        }
+      }
 
       // Return squash-and-stretch spring smoothly toward 1.0.
       const springForce = (1.0 - this.playerSquashY) * 140 - this.playerSquashVel * 14;
@@ -1859,14 +2324,28 @@ export class TileForgeEngine implements ITileForgeEngine {
     // Dynamic sim entities
     for (const ent of sim.entities) {
       let entry = this.entityMeshes.get(ent.id);
-      if (!entry) {
-        const group = this.actors.buildEntity(ent.cfg.archetype, ent.cfg.color);
+      const customSprite = this.customSprites[ent.cfg.archetype];
+      if (
+        !entry ||
+        entry.isBoss !== ent.isBoss ||
+        entry.customSprite !== customSprite
+      ) {
+        if (entry) {
+          this.entityGroup.remove(entry.group);
+        }
+        const group = this.buildEntityGroup(
+          ent.cfg.archetype,
+          ent.cfg.color,
+          ent.isBoss
+        );
         group.userData.baseScale = ent.cfg.size;
         this.entityGroup.add(group);
         entry = {
           group,
           archetype: ent.cfg.archetype,
           color: ent.cfg.color,
+          isBoss: ent.isBoss,
+          customSprite,
         };
         this.entityMeshes.set(ent.id, entry);
       }
@@ -1931,7 +2410,10 @@ export class TileForgeEngine implements ITileForgeEngine {
       const idx = gy * sim.cols + gx;
       if (sim.hiddenTiles.has(idx)) continue;
       const code = sim.map[idx];
-      if (isSolidCode(code) || code === TileCode.ONEWAY) {
+      const isPhaseSolid =
+        (code === TileCode.PHASE_RED && sim.onOffState) ||
+        (code === TileCode.PHASE_BLUE && !sim.onOffState);
+      if (isSolidCode(code) || code === TileCode.ONEWAY || isPhaseSolid) {
         hitGy = gy;
         break;
       }
@@ -2026,11 +2508,17 @@ export class TileForgeEngine implements ITileForgeEngine {
     for (const id of LAYER_IDS) {
       for (const entry of this.animTiles[id].values()) {
         if (!entry.group.visible) continue;
-        if (entry.kind === "coin") {
+        if (entry.kind === "coin" || entry.kind === "key" || entry.kind === "power_shield") {
           const spin = entry.group.userData.spin as THREE.Object3D | undefined;
           if (spin) {
-            spin.rotation.y += dt * 2.6;
+            spin.rotation.y += dt * (entry.kind === "key" ? 2.2 : 2.6);
             spin.position.y = Math.sin(this.elapsed * 3.8 + entry.phase) * 0.09;
+          }
+        } else if (entry.kind === "power_boots") {
+          const hover = entry.group.userData.hover as THREE.Object3D | undefined;
+          if (hover) {
+            hover.position.y = Math.sin(this.elapsed * 4.2 + entry.phase) * 0.11;
+            hover.rotation.y = Math.sin(this.elapsed * 2.0 + entry.phase) * 0.35;
           }
         } else if (entry.kind === "portal") {
           const ring = entry.group.userData.innerRing as THREE.Object3D | undefined;
@@ -2040,7 +2528,7 @@ export class TileForgeEngine implements ITileForgeEngine {
             const p = 0.94 + Math.sin(this.elapsed * 5 + entry.phase) * 0.06;
             vortex.scale.set(p, p, 1);
           }
-        } else if (entry.kind === "spawn") {
+        } else if (entry.kind === "spawn" || entry.kind === "checkpoint") {
           const flag = entry.group.userData.flag as THREE.Object3D | undefined;
           if (flag) {
             flag.rotation.y = Math.sin(this.elapsed * 4.5 + entry.phase) * 0.16;
@@ -2364,10 +2852,151 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.testPinGroup.visible = true;
   }
 
+  private rebuildSelectedEntityOverlay(): void {
+    this.clearGroupDisposables(this.selectedEntityGroup);
+    if (!this.currentLevel || !this.selectedEntityId) {
+      this.selectedEntityGroup.visible = false;
+      return;
+    }
+
+    const ent = this.currentEntities.find((e) => e.id === this.selectedEntityId);
+    if (!ent) {
+      this.selectedEntityGroup.visible = false;
+      return;
+    }
+
+    const rows = this.currentLevel.rows;
+    const scaleBoost = ent.isBoss ? 1.42 : 1.0;
+    const w = Math.max(0.75, ent.size * scaleBoost) + 0.28;
+    const h = Math.max(0.75, ent.size * scaleBoost) + 0.28;
+    const cx = ent.x + ent.size * 0.5;
+    const cy = rows - (ent.y + ent.size * 0.5);
+    const z = LAYER_Z.play;
+
+    const ringGroup = new THREE.Group();
+    ringGroup.name = "selected_entity_ring";
+    ringGroup.position.set(cx, cy, z);
+
+    const boxGeo = new THREE.BoxGeometry(w, h, 1.16);
+    const edges = new THREE.EdgesGeometry(boxGeo);
+    boxGeo.dispose();
+    const wireMat = new THREE.LineBasicMaterial({
+      color: 0x2dd4bf,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const frame = new THREE.LineSegments(edges, wireMat);
+    ringGroup.add(frame);
+
+    // Glowing teal pedestal ring under the selected actor
+    const ringGeo = new THREE.RingGeometry(w * 0.48, w * 0.58, 24);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x2dd4bf,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const pedestalRing = new THREE.Mesh(ringGeo, ringMat);
+    pedestalRing.position.set(0, -h * 0.48, 0);
+    ringGroup.add(pedestalRing);
+
+    this.selectedEntityGroup.add(ringGroup);
+    this.selectedEntityGroup.visible = this.mode === "build";
+  }
+
+  private updateWirePlayVisuals(sim: SimWorld): void {
+    if (this.wireEntries.size === 0) return;
+    const pulse = 0.78 + Math.sin(this.elapsed * 14) * 0.22;
+    for (const [id, entry] of this.wireEntries.entries()) {
+      const energized = sim.activeWireIds.has(id);
+      if (energized) {
+        entry.tubeMat.opacity = pulse;
+        entry.tubeMat.color.setHex(entry.baseColor).lerp(this.tmpColor.setHex(0xffffff), 0.35);
+        for (const pm of entry.portMats) {
+          pm.opacity = 1.0;
+          pm.color.setHex(0xffffff);
+        }
+      } else {
+        entry.tubeMat.opacity = 0.24;
+        entry.tubeMat.color.setHex(entry.baseColor);
+        for (const pm of entry.portMats) {
+          pm.opacity = 0.42;
+          pm.color.setHex(entry.baseColor);
+        }
+      }
+    }
+  }
+
+  private resetWireBuildVisuals(): void {
+    for (const entry of this.wireEntries.values()) {
+      entry.tubeMat.opacity = 0.86;
+      entry.tubeMat.color.setHex(entry.baseColor);
+      for (const pm of entry.portMats) {
+        pm.opacity = 0.96;
+        pm.color.setHex(entry.baseColor);
+      }
+    }
+  }
+
+  private updateCheckpointVisuals(sim: SimWorld): void {
+    const desiredIdx = sim.checkpoint
+      ? sim.checkpoint.y * sim.cols + sim.checkpoint.x
+      : -1;
+    if (desiredIdx === this.activeCheckpointIdx) return;
+
+    if (this.activeCheckpointIdx >= 0) {
+      const prev = this.animTiles.play.get(this.activeCheckpointIdx);
+      const prevMat = prev?.group.userData.flagMat as
+        | THREE.MeshStandardMaterial
+        | undefined;
+      if (prevMat) {
+        prevMat.color.setHex(0x64748b);
+        prevMat.emissive.setHex(0x0f766e);
+        prevMat.emissiveIntensity = 0.35;
+      }
+    }
+
+    this.activeCheckpointIdx = desiredIdx;
+    if (desiredIdx >= 0) {
+      const next = this.animTiles.play.get(desiredIdx);
+      const nextMat = next?.group.userData.flagMat as
+        | THREE.MeshStandardMaterial
+        | undefined;
+      if (nextMat) {
+        nextMat.color.setHex(0x10b981);
+        nextMat.emissive.setHex(0x34d399);
+        nextMat.emissiveIntensity = 1.55;
+      }
+    }
+  }
+
+  private resetCheckpointVisuals(): void {
+    for (const entry of this.animTiles.play.values()) {
+      if (entry.kind !== "checkpoint") continue;
+      const mat = entry.group.userData.flagMat as
+        | THREE.MeshStandardMaterial
+        | undefined;
+      if (mat) {
+        mat.color.setHex(0x64748b);
+        mat.emissive.setHex(0x0f766e);
+        mat.emissiveIntensity = 0.35;
+      }
+    }
+    this.activeCheckpointIdx = -1;
+  }
+
   private updateOverlayPulse(): void {
     const beacon = this.testPinGroup.getObjectByName("pin_beacon");
     if (beacon) {
       beacon.rotation.y = this.elapsed * 2.4;
+    }
+    const selRing = this.selectedEntityGroup.getObjectByName("selected_entity_ring");
+    if (selRing) {
+      const s = 1 + Math.sin(this.elapsed * 5.2) * 0.035;
+      selRing.scale.setScalar(s);
     }
   }
 

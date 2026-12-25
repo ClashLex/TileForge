@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Footprints,
   Grid3x3,
+  Palette,
   Pencil,
   Play,
   Redo2,
@@ -53,6 +54,7 @@ export default function TopHud() {
   const undoLabel = useEditorStore((s) => s.undoLabel);
   const redoLabel = useEditorStore((s) => s.redoLabel);
   const worldPopoverOpen = useEditorStore((s) => s.worldPopoverOpen);
+  const voxelPainterOpen = useEditorStore((s) => s.voxelPainterOpen);
 
   const setMode = useEditorStore((s) => s.setMode);
   const startPlay = useEditorStore((s) => s.startPlay);
@@ -64,6 +66,7 @@ export default function TopHud() {
   const toggleJumpRuler = useEditorStore((s) => s.toggleJumpRuler);
   const toggleGrid = useEditorStore((s) => s.toggleGrid);
   const toggleMute = useEditorStore((s) => s.toggleMute);
+  const openVoxelPainter = useEditorStore((s) => s.openVoxelPainter);
   const openCommandPalette = useEditorStore((s) => s.openCommandPalette);
   const openShareModal = useEditorStore((s) => s.openShareModal);
   const openProjectsDrawer = useEditorStore((s) => s.openProjectsDrawer);
@@ -314,6 +317,18 @@ export default function TopHud() {
             onClick={() => toggleGrid()}
           >
             <Grid3x3 size={14} />
+          </button>
+
+          <button
+            id="voxel-painter-btn"
+            type="button"
+            className={`hud-btn icon-only hide-sm${voxelPainterOpen ? " active" : ""}`}
+            aria-pressed={voxelPainterOpen}
+            aria-label="Custom Voxel Painter"
+            title="Custom Voxel Painter"
+            onClick={() => openVoxelPainter(true)}
+          >
+            <Palette size={14} />
           </button>
 
           <button

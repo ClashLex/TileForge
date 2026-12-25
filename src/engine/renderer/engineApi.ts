@@ -1,4 +1,5 @@
 import type {
+  CustomVoxelSprite,
   EntityPlacement,
   GhostSample,
   GridPoint,
@@ -9,6 +10,9 @@ import type {
   SimWorld,
   TileType,
   TiltPreset,
+  VoxelSpriteTarget,
+  WireColor,
+  WireLink,
 } from "@/engine/types";
 
 export interface OverlayFlags {
@@ -25,6 +29,16 @@ export interface ITileForgeEngine {
     level: LevelDocV1
   ): void;
   syncEntities(entities: EntityPlacement[]): void;
+  /** Phase 2: Sync 3D Bezier signal wires in build/play mode. */
+  syncWires(wires: WireLink[]): void;
+  /** Phase 2: Live draft wire preview from sensor cell to hovered cell. */
+  setWireDraft(from: GridPoint | null, to: GridPoint | null, color?: WireColor): void;
+  /** Phase 2: Highlight currently selected entity in build mode. */
+  setSelectedEntity(entityId: string | null): void;
+  /** Phase 2: Sync custom 8x8x8 voxel sprites for hero/archetypes. */
+  syncCustomSprites(
+    sprites: Partial<Record<VoxelSpriteTarget, CustomVoxelSprite>>
+  ): void;
   setActiveLayer(layer: LayerId): void;
   setTiltPreset(preset: TiltPreset): void;
   setOverlayFlags(opts: OverlayFlags): void;

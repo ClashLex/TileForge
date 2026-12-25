@@ -1,18 +1,38 @@
 import * as THREE from "three";
 import type {
   BiomeDef,
+  CustomVoxelSprite,
   EntityArchetype,
   TileType,
 } from "@/engine/types";
 
+export type AnimatedTileKind = Extract<
+  TileType,
+  | "coin"
+  | "portal"
+  | "spawn"
+  | "torch"
+  | "checkpoint"
+  | "key"
+  | "power_boots"
+  | "power_shield"
+>;
+
 export interface ActorLibrary {
   sharedBox: THREE.BoxGeometry;
   buildPlayer(colorHex: string): THREE.Group;
-  buildEntity(archetype: EntityArchetype, colorHex: string): THREE.Group;
-  buildAnimatedTile(
-    kind: Extract<TileType, "coin" | "portal" | "spawn" | "torch">,
-    biome: BiomeDef
+  buildEntity(
+    archetype: EntityArchetype,
+    colorHex: string,
+    isBoss?: boolean
   ): THREE.Group;
+  buildCustomVoxelMesh(
+    sprite: CustomVoxelSprite,
+    anchorBottom?: boolean
+  ): THREE.Group;
+  attachBossCrown(group: THREE.Group, topY?: number): void;
+  buildShieldBubble(): THREE.Group;
+  buildAnimatedTile(kind: AnimatedTileKind, biome: BiomeDef): THREE.Group;
   dispose(): void;
 }
 
@@ -37,7 +57,10 @@ export function applySquashStretch(
  */
 export function createActorLibrary(): ActorLibrary {
   const sharedBox = new THREE.BoxGeometry(1, 1, 1);
+  const shieldGeo = new THREE.IcosahedronGeometry(0.68, 1);
+  const shieldEdgesGeo = new THREE.EdgesGeometry(shieldGeo);
   const materialCache = new Map<string, THREE.MeshStandardMaterial>();
+  const ownedMaterials: THREE.Material[] = [];
   let disposed = false;
 
   const getMat = (
@@ -502,30 +525,170 @@ export function createActorLibrary(): ActorLibrary {
     return root;
   };
 
+  const attachBossCrown = (group: THREE.Group, topY?: number): void => {
+    const rig = (group.userData.rig as THREE.Group | undefined) ?? group;
+    const crownY =
+      topY ??
+      (typeof group.userData.crownTopY === "number"
+        ? group.userData.crownTopY
+        : 0.92);
+
+    // Scale boss rig 1.42x and store baseScale so applySquashStretch preserves boss scale
+    rig.scale.setScalar(1.42);
+    rig.userData.baseScale = 1.42;
+
+    const goldMat = getMat(0xfbbf24, {
+      roughness: 0.22,
+      metalness: 0.72,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.75,
+    });
+    const gemMat = getMat(0xef4444, {
+      roughness: 0.14,
+      metalness: 0.2,
+      emissive: 0xf87171,
+      emissiveIntensity: 1.5,
+    });
+
+    const crown = new THREE.Group();
+    crown.name = "boss_crown";
+    crown.position.set(0, crownY, 0);
+    // Golden band
+    crown.add(part(0.46, 0.11, 0.40, 0, 0, 0, goldMat));
+    // 3 glowing prongs (left, taller center, right)
+    crown.add(part(0.10, 0.17, 0.10, -0.16, 0.12, 0.12, goldMat, false));
+    crown.add(part(0.11, 0.23, 0.11, 0, 0.15, 0.14, goldMat, false));
+    crown.add(part(0.10, 0.17, 0.10, 0.16, 0.12, 0.12, goldMat, false));
+    // Back spikes for 3D silhouette
+    crown.add(part(0.10, 0.14, 0.10, -0.14, 0.10, -0.13, goldMat, false));
+    crown.add(part(0.10, 0.14, 0.10, 0.14, 0.10, -0.13, goldMat, false));
+    // Front crimson crown jewel
+    crown.add(part(0.10, 0.08, 0.06, 0, 0.02, 0.21, gemMat, false));
+
+    rig.add(crown);
+    group.userData.bossCrown = crown;
+    group.userData.isBoss = true;
+  };
+
+  const buildCustomVoxelMesh = (
+    sprite: CustomVoxelSprite,
+    anchorBottom = true
+  ): THREE.Group => {
+    const root = new THREE.Group();
+    root.name = "actor_custom_voxel";
+    root.userData.anchorBottom = anchorBottom;
+    root.userData.isCustomVoxel = true;
+    root.userData.crownTopY = anchorBottom ? 0.92 : 0.48;
+
+    const rig = new THREE.Group();
+    root.add(rig);
+    root.userData.rig = rig;
+
+    const unit = 0.11; // 8 * 0.11 = 0.88 normalized height
+    const size = sprite.size || 8;
+    const voxels = sprite.voxels;
+    const palette = sprite.palette;
+
+    for (let y = 0; y < size; y++) {
+      for (let z = 0; z < size; z++) {
+        for (let x = 0; x < size; x++) {
+          const val = voxels[y * 64 + z * 8 + x] ?? 0;
+          if (val <= 0) continue;
+          const hex = palette[val - 1] ?? "#f59e0b";
+          const mat = getMat(hex, { roughness: 0.46, metalness: 0.14 });
+          const px = (x - (size - 1) * 0.5) * unit;
+          const py = anchorBottom
+            ? (y + 0.5) * unit
+            : (y - (size - 1) * 0.5) * unit;
+          const pz = (z - (size - 1) * 0.5) * unit;
+          rig.add(part(unit, unit, unit, px, py, pz, mat, true, false));
+        }
+      }
+    }
+    return root;
+  };
+
+  const buildShieldBubble = (): THREE.Group => {
+    const group = new THREE.Group();
+    group.name = "player_shield_bubble";
+    group.position.set(0, 0.54, 0);
+
+    const shellMat = getMat(0x10b981, {
+      roughness: 0.12,
+      metalness: 0.1,
+      emissive: 0x34d399,
+      emissiveIntensity: 0.95,
+      transparent: true,
+      opacity: 0.24,
+    });
+    shellMat.depthWrite = false;
+
+    const shell = new THREE.Mesh(shieldGeo, shellMat);
+    shell.castShadow = false;
+    shell.receiveShadow = false;
+    group.add(shell);
+
+    const wireMat = new THREE.LineBasicMaterial({
+      color: 0x6ee7b7,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+    });
+    ownedMaterials.push(wireMat);
+    const wire = new THREE.LineSegments(shieldEdgesGeo, wireMat);
+    group.add(wire);
+
+    group.userData.shell = shell;
+    group.userData.wire = wire;
+    return group;
+  };
+
   const buildEntity = (
     archetype: EntityArchetype,
-    colorHex: string
+    colorHex: string,
+    isBoss = false
   ): THREE.Group => {
+    let group: THREE.Group;
+    let crownY = 0.90;
     switch (archetype) {
       case "slime":
-        return buildSlime(colorHex);
+        group = buildSlime(colorHex);
+        crownY = 0.88;
+        break;
       case "drone":
-        return buildDrone(colorHex);
+        group = buildDrone(colorHex);
+        crownY = 0.58;
+        break;
       case "bat":
-        return buildBat(colorHex);
+        group = buildBat(colorHex);
+        crownY = 0.36;
+        break;
       case "golem":
-        return buildGolem(colorHex);
+        group = buildGolem(colorHex);
+        crownY = 1.04;
+        break;
       case "companion":
-        return buildCompanion(colorHex);
+        group = buildCompanion(colorHex);
+        crownY = 1.06;
+        break;
       case "crystal":
-        return buildCrystal(colorHex);
+        group = buildCrystal(colorHex);
+        crownY = 0.44;
+        break;
       default:
-        return buildSlime(colorHex);
+        group = buildSlime(colorHex);
+        crownY = 0.88;
+        break;
     }
+    group.userData.crownTopY = crownY;
+    if (isBoss) {
+      attachBossCrown(group, crownY);
+    }
+    return group;
   };
 
   const buildAnimatedTile = (
-    kind: Extract<TileType, "coin" | "portal" | "spawn" | "torch">,
+    kind: AnimatedTileKind,
     biome: BiomeDef
   ): THREE.Group => {
     const root = new THREE.Group();
@@ -614,6 +777,120 @@ export function createActorLibrary(): ActorLibrary {
       return root;
     }
 
+    if (kind === "checkpoint") {
+      const baseMat = getMat(0x1e293b, { roughness: 0.72, metalness: 0.28 });
+      const poleMat = getMat(0xcbd5e1, { roughness: 0.35, metalness: 0.65 });
+      // Per-instance flag material so Play mode can swap its glow to bright emerald when activated
+      const flagMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(0x64748b),
+        roughness: 0.32,
+        metalness: 0.15,
+        emissive: new THREE.Color(0x0f766e),
+        emissiveIntensity: 0.35,
+      });
+      ownedMaterials.push(flagMat);
+
+      root.add(part(0.76, 0.14, 0.58, 0, -0.43, 0, baseMat, true, true));
+      root.add(part(0.08, 1.02, 0.08, -0.22, 0.12, 0, poleMat, true));
+
+      const flag = new THREE.Group();
+      flag.position.set(-0.18, 0.42, 0);
+      const flagMesh = part(0.52, 0.34, 0.06, 0.26, 0, 0, flagMat, false);
+      flag.add(flagMesh);
+      root.add(flag);
+
+      const finial = part(0.14, 0.14, 0.14, -0.22, 0.66, 0, flagMat, false);
+      finial.rotation.z = Math.PI / 4;
+      root.add(finial);
+
+      root.userData.flag = flag;
+      root.userData.flagMesh = flagMesh;
+      root.userData.flagMat = flagMat;
+      return root;
+    }
+
+    if (kind === "key") {
+      const goldMat = getMat(0xf59e0b, {
+        roughness: 0.2,
+        metalness: 0.75,
+        emissive: 0xfbbf24,
+        emissiveIntensity: 0.85,
+      });
+      const glintMat = getMat(0xfef08a, {
+        roughness: 0.12,
+        metalness: 0.4,
+        emissive: 0xfde047,
+        emissiveIntensity: 1.45,
+      });
+      const spin = new THREE.Group();
+      // Hollow square key bow (ring)
+      spin.add(part(0.28, 0.07, 0.09, -0.18, 0.12, 0, goldMat, false));
+      spin.add(part(0.28, 0.07, 0.09, -0.18, -0.12, 0, goldMat, false));
+      spin.add(part(0.07, 0.28, 0.09, -0.30, 0, 0, goldMat, false));
+      spin.add(part(0.07, 0.28, 0.09, -0.06, 0, 0, goldMat, false));
+      // Shaft + 2 teeth
+      spin.add(part(0.42, 0.09, 0.09, 0.15, 0, 0, glintMat, false));
+      spin.add(part(0.08, 0.14, 0.08, 0.20, -0.10, 0, goldMat, false));
+      spin.add(part(0.08, 0.17, 0.08, 0.32, -0.11, 0, glintMat, false));
+      root.add(spin);
+      root.userData.spin = spin;
+      return root;
+    }
+
+    if (kind === "power_boots") {
+      const bootMat = getMat(0x0284c7, {
+        roughness: 0.3,
+        metalness: 0.25,
+        emissive: 0x0ea5e9,
+        emissiveIntensity: 0.65,
+      });
+      const soleMat = getMat(0x0f172a, { roughness: 0.65, metalness: 0.2 });
+      const wingMat = getMat(0xe0f2fe, {
+        roughness: 0.12,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 1.5,
+      });
+      const hover = new THREE.Group();
+      // Left & right winged boots
+      for (const sx of [-0.17, 0.17]) {
+        const dir = sx < 0 ? -1 : 1;
+        hover.add(part(0.18, 0.24, 0.22, sx, 0.04, 0, bootMat, false));
+        hover.add(part(0.20, 0.11, 0.28, sx, -0.10, 0.03, soleMat, false));
+        // Stepped sky-blue heel wing
+        hover.add(part(0.18, 0.10, 0.06, sx + dir * 0.14, 0.10, -0.06, wingMat, false));
+        hover.add(part(0.14, 0.08, 0.05, sx + dir * 0.19, 0.18, -0.06, wingMat, false));
+      }
+      root.add(hover);
+      root.userData.hover = hover;
+      return root;
+    }
+
+    if (kind === "power_shield") {
+      const coreMat = getMat(0x10b981, {
+        roughness: 0.12,
+        metalness: 0.2,
+        emissive: 0x34d399,
+        emissiveIntensity: 1.4,
+      });
+      const shellMat = getMat(0x6ee7b7, {
+        roughness: 0.1,
+        metalness: 0.1,
+        emissive: 0x10b981,
+        emissiveIntensity: 0.9,
+        transparent: true,
+        opacity: 0.42,
+      });
+      const spin = new THREE.Group();
+      const core = part(0.26, 0.26, 0.26, 0, 0, 0, coreMat, false);
+      core.rotation.set(Math.PI / 4, 0, Math.PI / 4);
+      const outer = part(0.46, 0.46, 0.46, 0, 0, 0, shellMat, false);
+      outer.rotation.set(Math.PI / 4, Math.PI / 4, 0);
+      spin.add(core, outer);
+      root.add(spin);
+      root.userData.spin = spin;
+      return root;
+    }
+
     // Torch sconce
     const ironMat = getMat(0x27272a, { roughness: 0.62, metalness: 0.65 });
     const woodMat = getMat(0x78350f, { roughness: 0.85, metalness: 0.05 });
@@ -645,6 +922,12 @@ export function createActorLibrary(): ActorLibrary {
       mat.dispose();
     }
     materialCache.clear();
+    for (const mat of ownedMaterials) {
+      mat.dispose();
+    }
+    ownedMaterials.length = 0;
+    shieldEdgesGeo.dispose();
+    shieldGeo.dispose();
     sharedBox.dispose();
   };
 
@@ -652,7 +935,65 @@ export function createActorLibrary(): ActorLibrary {
     sharedBox,
     buildPlayer,
     buildEntity,
+    buildCustomVoxelMesh,
+    attachBossCrown,
+    buildShieldBubble,
     buildAnimatedTile,
     dispose,
   };
+}
+
+/**
+ * Standalone helper building a centered 3D voxel mesh from an 8x8x8 CustomVoxelSprite.
+ * Prefer `actorLibrary.buildCustomVoxelMesh(...)` inside the engine so materials & unit boxes are shared.
+ */
+export function buildCustomVoxelMesh(
+  sprite: CustomVoxelSprite,
+  anchorBottom = true
+): THREE.Group {
+  const root = new THREE.Group();
+  root.name = "actor_custom_voxel";
+  root.userData.anchorBottom = anchorBottom;
+  root.userData.isCustomVoxel = true;
+  root.userData.crownTopY = anchorBottom ? 0.92 : 0.48;
+
+  const rig = new THREE.Group();
+  root.add(rig);
+  root.userData.rig = rig;
+
+  const unit = 0.11;
+  const size = sprite.size || 8;
+  const sharedBox = new THREE.BoxGeometry(1, 1, 1);
+  const mats = new Map<string, THREE.MeshStandardMaterial>();
+
+  for (let y = 0; y < size; y++) {
+    for (let z = 0; z < size; z++) {
+      for (let x = 0; x < size; x++) {
+        const val = sprite.voxels[y * 64 + z * 8 + x] ?? 0;
+        if (val <= 0) continue;
+        const hex = sprite.palette[val - 1] ?? "#f59e0b";
+        let mat = mats.get(hex);
+        if (!mat) {
+          mat = new THREE.MeshStandardMaterial({
+            color: new THREE.Color(hex),
+            roughness: 0.46,
+            metalness: 0.14,
+          });
+          mats.set(hex, mat);
+        }
+        const mesh = new THREE.Mesh(sharedBox, mat);
+        mesh.scale.set(unit, unit, unit);
+        mesh.position.set(
+          (x - (size - 1) * 0.5) * unit,
+          anchorBottom
+            ? (y + 0.5) * unit
+            : (y - (size - 1) * 0.5) * unit,
+          (z - (size - 1) * 0.5) * unit
+        );
+        mesh.castShadow = true;
+        rig.add(mesh);
+      }
+    }
+  }
+  return root;
 }

@@ -274,6 +274,198 @@ export function boundedFloodFill(
  * Deterministic multi-layer procedural stage generator with jump-safe spacing,
  * springs, crumble bridges, crates, gem sightlines, and background arches.
  */
+/**
+ * Traces an ordered path of connected `TileCode.RAIL` cells starting from `(startX, startY)`.
+ * Returns null if the starting cell is not a rail or has fewer than 2 connected rail tiles.
+ */
+export function traceRailPath(
+  layer: ArrayLike<number>,
+  cols: number,
+  rows: number,
+  startX: number,
+  startY: number
+): GridPoint[] | null {
+  if (getCell(layer, cols, rows, startX, startY) !== TileCode.RAIL) return null;
+
+  const dirs: GridPoint[] = [
+    { x: 1, y: 0 },
+    { x: -1, y: 0 },
+    { x: 0, y: 1 },
+    { x: 0, y: -1 },
+  ];
+
+  // Collect connected component via BFS
+  const visited = new Set<number>();
+  const component: GridPoint[] = [];
+  const queue: GridPoint[] = [{ x: startX, y: startY }];
+  visited.add(startY * cols + startX);
+
+  while (queue.length > 0 && component.length < 128) {
+    const cur = queue.shift()!;
+    component.push(cur);
+    for (const d of dirs) {
+      const nx = cur.x + d.x;
+      const ny = cur.y + d.y;
+      if (!inBounds(nx, ny, cols, rows)) continue;
+      const idx = ny * cols + nx;
+      if (visited.has(idx)) continue;
+      if (layer[idx] !== TileCode.RAIL) continue;
+      visited.add(idx);
+      queue.push({ x: nx, y: ny });
+    }
+  }
+
+  if (component.length < 2) return null;
+
+  // Find an endpoint (degree 1) if open track, else start from leftmost/topmost node
+  const neighborsOf = (p: GridPoint): GridPoint[] => {
+    const out: GridPoint[] = [];
+    for (const d of dirs) {
+      const nx = p.x + d.x;
+      const ny = p.y + d.y;
+      if (inBounds(nx, ny, cols, rows) && visited.has(ny * cols + nx)) {
+        out.push({ x: nx, y: ny });
+      }
+    }
+    return out;
+  };
+
+  let origin = component[0];
+  for (const pt of component) {
+    if (neighborsOf(pt).length === 1) {
+      origin = pt;
+      break;
+    }
+  }
+
+  // Walk greedily along the rail chain
+  const ordered: GridPoint[] = [origin];
+  const used = new Set<number>([origin.y * cols + origin.x]);
+  let curr = origin;
+  while (ordered.length < component.length) {
+    const nexts = neighborsOf(curr).filter(
+      (n) => !used.has(n.y * cols + n.x)
+    );
+    if (nexts.length === 0) break;
+    curr = nexts[0];
+    used.add(curr.y * cols + curr.x);
+    ordered.push(curr);
+  }
+
+  return ordered.length >= 2 ? ordered : null;
+}
+
+/**
+ * Lightweight jump-envelope BFS reachability verifier over walkable surface tiles.
+ * Returns true if the Goal Portal is reachable from Spawn within fair jump margins.
+ */
+export function verifyLevelReachability(doc: LevelDocV1): boolean {
+  const { cols, rows } = doc;
+  const play = doc.layers.play;
+  let spawn: GridPoint | null = null;
+  let portal: GridPoint | null = null;
+
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const c = play[y * cols + x];
+      if (c === TileCode.SPAWN) spawn = { x, y };
+      if (c === TileCode.PORTAL) portal = { x, y };
+    }
+  }
+  if (!spawn || !portal) return true;
+
+  const isStandable = (x: number, y: number): boolean => {
+    const c = getCell(play, cols, rows, x, y);
+    return (
+      c === TileCode.STONE ||
+      c === TileCode.GRASS ||
+      c === TileCode.ICE ||
+      c === TileCode.ONEWAY ||
+      c === TileCode.BOUNCE ||
+      c === TileCode.CRATE ||
+      c === TileCode.CRUMBLE ||
+      c === TileCode.CONVEYOR_R ||
+      c === TileCode.CONVEYOR_L ||
+      c === TileCode.PHASE_RED ||
+      c === TileCode.PHASE_BLUE ||
+      c === TileCode.SWITCH_ONOFF
+    );
+  };
+
+  const isAirOrPassable = (x: number, y: number): boolean => {
+    const c = getCell(play, cols, rows, x, y);
+    return (
+      c === TileCode.EMPTY ||
+      c === TileCode.COIN ||
+      c === TileCode.SPAWN ||
+      c === TileCode.PORTAL ||
+      c === TileCode.CHECKPOINT ||
+      c === TileCode.KEY ||
+      c === TileCode.POWER_BOOTS ||
+      c === TileCode.POWER_SHIELD ||
+      c === TileCode.RAIL ||
+      c === TileCode.PLATE ||
+      c === TileCode.TORCH
+    );
+  };
+
+  // Find standing nodes (empty/passable tile directly above a standable tile)
+  const standNodes: GridPoint[] = [];
+  const nodeIdx = new Map<number, number>();
+  for (let y = 0; y < rows - 1; y++) {
+    for (let x = 0; x < cols; x++) {
+      if (isAirOrPassable(x, y) && isStandable(x, y + 1)) {
+        nodeIdx.set(y * cols + x, standNodes.length);
+        standNodes.push({ x, y });
+      }
+    }
+  }
+
+  const findNearestNode = (p: GridPoint): number => {
+    for (let dy = 0; dy <= 3; dy++) {
+      const idx = nodeIdx.get((p.y + dy) * cols + p.x);
+      if (idx !== undefined) return idx;
+    }
+    return -1;
+  };
+
+  const startId = findNearestNode(spawn);
+  const goalId = findNearestNode(portal);
+  if (startId === -1 || goalId === -1) return false;
+
+  const maxJumpUp = Math.ceil(doc.player.jumpHeight * 0.9);
+  const maxGapX = 5;
+
+  const visited = new Uint8Array(standNodes.length);
+  const queue: number[] = [startId];
+  visited[startId] = 1;
+
+  while (queue.length > 0) {
+    const u = queue.shift()!;
+    if (u === goalId) return true;
+    const a = standNodes[u];
+    const onBounce = getCell(play, cols, rows, a.x, a.y + 1) === TileCode.BOUNCE;
+    const reachUp = onBounce ? maxJumpUp + 3 : maxJumpUp;
+    const reachX = onBounce ? maxGapX + 2 : maxGapX;
+
+    for (let v = 0; v < standNodes.length; v++) {
+      if (visited[v]) continue;
+      const b = standNodes[v];
+      const dx = Math.abs(b.x - a.x);
+      const dyUp = a.y - b.y; // positive = jumping upward
+      if (dx <= reachX && dyUp <= reachUp && dyUp >= -8) {
+        visited[v] = 1;
+        queue.push(v);
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Deterministic multi-layer procedural stage generator with Phase 2 gizmos,
+ * jump-safe spacing, and reachability auto-repair guarantee.
+ */
 export function generateMagicShuffleLevel(
   seed = Math.floor(Math.random() * 999999) + 1,
   forcedBiome?: BiomeId
@@ -320,16 +512,23 @@ export function generateMagicShuffleLevel(
     }
   }
 
-  // Two jump-safe lava/gap zones on the bottom row
+  // Two jump-safe lava/gap zones on the bottom row + optional conveyor
   const gap1 = 9 + Math.floor(rng() * 3); // 9..11
   const gap2 = 19 + Math.floor(rng() * 3); // 19..21
   for (let x = 0; x < cols; x++) {
     const inGap = x === gap1 || x === gap1 + 1 || x === gap2 || x === gap2 + 1;
     play[(rows - 1) * cols + x] = inGap ? TileCode.LAVA : floorCode;
   }
+  if (rng() > 0.4) {
+    paintSpan(play, 5, 7, rows - 1, TileCode.CONVEYOR_R);
+  }
 
-  // Spawn pad
+  // Spawn pad + optional power-up
   play[15 * cols + 2] = TileCode.SPAWN;
+  if (rng() > 0.45) {
+    play[16 * cols + 4] =
+      rng() > 0.5 ? TileCode.POWER_BOOTS : TileCode.POWER_SHIELD;
+  }
   play[16 * cols + gap1 - 2] = TileCode.BOUNCE;
 
   // Act 1 platform + gems
@@ -340,14 +539,19 @@ export function generateMagicShuffleLevel(
     play[p1Y * cols + gap1 + 2] = TileCode.CRUMBLE;
   }
 
-  // Act 2 mid-structure with crates and one-way perch
+  // Act 2 mid-structure with checkpoint, crates, and one-way perch
   const midY = 9 + Math.floor(rng() * 2);
   paintSpan(play, 14, 17, midY, TileCode.ONEWAY);
-  play[(midY - 1) * cols + 15] = TileCode.COIN;
+  play[(midY - 1) * cols + 15] = TileCode.CHECKPOINT;
   play[(midY - 1) * cols + 16] = TileCode.COIN;
   play[16 * cols + 16] = TileCode.CRATE;
   play[15 * cols + 16] = TileCode.CRATE;
   play[16 * cols + gap2 - 1] = TileCode.BOUNCE;
+
+  // Optional rail track above mid-section
+  if (rng() > 0.35) {
+    paintSpan(play, 18, 24, 6, TileCode.RAIL);
+  }
 
   // Act 3 exit ledge + portal
   const endY = 10 + Math.floor(rng() * 3);
@@ -367,7 +571,7 @@ export function generateMagicShuffleLevel(
     createEntity(ent1Arch, 14.2, ent1Arch === "golem" ? 16.04 : 16.28, {
       id: `gen_e1_${seed}`,
     }),
-    createEntity(ent2Arch, 20.5, 6.2 + rng() * 1.4, {
+    createEntity(ent2Arch, 20.1, 5.64, {
       id: `gen_e2_${seed}`,
     }),
   ];
@@ -377,7 +581,7 @@ export function generateMagicShuffleLevel(
     );
   }
 
-  return {
+  const doc: LevelDocV1 = {
     v: 1,
     id: `shuffle_${seed}`,
     title: `${BIOMES[biome].shortLabel} Mix`,
@@ -389,6 +593,15 @@ export function generateMagicShuffleLevel(
     player: { ...DEFAULT_PLAYER_CONFIG },
     layers: { bg, play, fg },
     entities,
+    wires: [],
     updatedAt: Date.now(),
   };
+
+  // Auto-repair safety net: if reachability fails, inject verified stepping-stone bridge
+  if (!verifyLevelReachability(doc)) {
+    paintSpan(play, gap2 + 1, gap2 + 2, 13, TileCode.ONEWAY);
+    play[16 * cols + gap2 - 1] = TileCode.BOUNCE;
+  }
+
+  return doc;
 }

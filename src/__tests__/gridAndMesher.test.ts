@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BIOMES, createEmptyLayer } from "@/engine/catalog";
+import { BIOMES, STARTER_WORLDS, createEmptyLayer } from "@/engine/catalog";
 import {
   CARDINAL_E,
   CARDINAL_N,
@@ -12,6 +12,8 @@ import {
   getDirtyChunksForCells,
   rectCells,
   setCell,
+  traceRailPath,
+  verifyLevelReachability,
 } from "@/engine/grid";
 import {
   buildChunkGeometryData,
@@ -338,5 +340,233 @@ describe("chunkMesher", () => {
       hidden
     );
     expect(hiddenData.triangleCount).toBeLessThan(visibleData.triangleCount);
+  });
+
+  it("meshes Phase 2 PHASE_RED and PHASE_BLUE differently when onOffState flips", () => {
+    const cols = 16;
+    const rows = 16;
+
+    const redOnly = createEmptyLayer(cols, rows);
+    setCell(redOnly, cols, rows, 4, 8, TileCode.PHASE_RED);
+
+    const redSolid = buildChunkGeometryData(
+      redOnly,
+      cols,
+      rows,
+      0,
+      0,
+      "play",
+      BIOMES.citadel,
+      7,
+      undefined,
+      { onOffState: true }
+    );
+    const redIntangible = buildChunkGeometryData(
+      redOnly,
+      cols,
+      rows,
+      0,
+      0,
+      "play",
+      BIOMES.citadel,
+      7,
+      undefined,
+      { onOffState: false }
+    );
+
+    expect(redSolid.triangleCount).toBeGreaterThan(0);
+    expect(redIntangible.triangleCount).toBeGreaterThan(0);
+    // Solid block is 1 full box (12 tris) + 5 emissive quads; intangible is 4 thin hollow frame bars (44 tris) + 4 corner pips
+    expect(redIntangible.triangleCount).not.toBe(redSolid.triangleCount);
+    expect(redIntangible.emissiveTriangleCount).not.toBe(
+      redSolid.emissiveTriangleCount
+    );
+
+    // PHASE_BLUE should be the exact mirror of PHASE_RED
+    const blueOnly = createEmptyLayer(cols, rows);
+    setCell(blueOnly, cols, rows, 4, 8, TileCode.PHASE_BLUE);
+
+    const blueIntangible = buildChunkGeometryData(
+      blueOnly,
+      cols,
+      rows,
+      0,
+      0,
+      "play",
+      BIOMES.citadel,
+      7,
+      undefined,
+      { onOffState: true }
+    );
+    const blueSolid = buildChunkGeometryData(
+      blueOnly,
+      cols,
+      rows,
+      0,
+      0,
+      "play",
+      BIOMES.citadel,
+      7,
+      undefined,
+      { onOffState: false }
+    );
+
+    expect(blueSolid.triangleCount).toBe(redSolid.triangleCount);
+    expect(blueIntangible.triangleCount).toBe(redIntangible.triangleCount);
+  });
+
+  it("meshes Phase 2 gizmos (SPIKE, RAIL, LOCK_DOOR, CONVEYOR_R, SWITCH_ONOFF, PLATE) cleanly", () => {
+    const cols = 16;
+    const rows = 16;
+
+    const gizmos = [
+      TileCode.SPIKE,
+      TileCode.RAIL,
+      TileCode.LOCK_DOOR,
+      TileCode.CONVEYOR_R,
+      TileCode.CONVEYOR_L,
+      TileCode.SWITCH_ONOFF,
+      TileCode.PLATE,
+    ];
+
+    for (const code of gizmos) {
+      const layer = createEmptyLayer(cols, rows);
+      setCell(layer, cols, rows, 5, 10, code);
+      const data = buildChunkGeometryData(
+        layer,
+        cols,
+        rows,
+        0,
+        0,
+        "play",
+        BIOMES.citadel,
+        11
+      );
+      expect(data.triangleCount).toBeGreaterThan(0);
+      const vertCount = data.positions.length / 3;
+      expect(data.normals.length).toBe(data.positions.length);
+      expect(data.colors.length).toBe(data.positions.length);
+      for (let i = 0; i < data.indices.length; i++) {
+        expect(data.indices[i]).toBeLessThan(vertCount);
+      }
+      if (code !== TileCode.RAIL) {
+        expect(data.emissiveTriangleCount).toBeGreaterThan(0);
+      }
+    }
+
+    // Connected L-shaped RAIL produces more geometry than a single isolated rail
+    const railSingle = createEmptyLayer(cols, rows);
+    setCell(railSingle, cols, rows, 5, 5, TileCode.RAIL);
+    const railSingleData = buildChunkGeometryData(
+      railSingle,
+      cols,
+      rows,
+      0,
+      0,
+      "play",
+      BIOMES.citadel,
+      1
+    );
+
+    const railCorner = createEmptyLayer(cols, rows);
+    setCell(railCorner, cols, rows, 5, 5, TileCode.RAIL);
+    setCell(railCorner, cols, rows, 6, 5, TileCode.RAIL);
+    setCell(railCorner, cols, rows, 5, 4, TileCode.RAIL);
+    const railCornerData = buildChunkGeometryData(
+      railCorner,
+      cols,
+      rows,
+      0,
+      0,
+      "play",
+      BIOMES.citadel,
+      1
+    );
+    expect(railCornerData.triangleCount).toBeGreaterThan(
+      railSingleData.triangleCount * 2
+    );
+
+    // Powered LOCK_DOOR removes its inner bars and emissive keyhole
+    const doorLayer = createEmptyLayer(cols, rows);
+    setCell(doorLayer, cols, rows, 6, 10, TileCode.LOCK_DOOR);
+    const lockedDoor = buildChunkGeometryData(
+      doorLayer,
+      cols,
+      rows,
+      0,
+      0,
+      "play",
+      BIOMES.citadel,
+      1
+    );
+    const openDoor = buildChunkGeometryData(
+      doorLayer,
+      cols,
+      rows,
+      0,
+      0,
+      "play",
+      BIOMES.citadel,
+      1,
+      undefined,
+      { onOffState: true, poweredCells: new Set([10 * cols + 6]) }
+    );
+    expect(lockedDoor.emissiveTriangleCount).toBeGreaterThan(0);
+    expect(openDoor.emissiveTriangleCount).toBe(0);
+    expect(openDoor.triangleCount).toBeLessThan(lockedDoor.triangleCount);
+  });
+});
+
+describe("Phase 2 rail tracing & reachability verification", () => {
+  it("traces horizontal and L-shaped rail paths and returns null for isolated rails", () => {
+    const cols = 12;
+    const rows = 12;
+
+    // Isolated single rail -> null
+    const isolated = createEmptyLayer(cols, rows);
+    setCell(isolated, cols, rows, 4, 4, TileCode.RAIL);
+    expect(traceRailPath(isolated, cols, rows, 4, 4)).toBeNull();
+    expect(traceRailPath(isolated, cols, rows, 1, 1)).toBeNull();
+
+    // Horizontal rail of length 4
+    const horiz = createEmptyLayer(cols, rows);
+    for (let x = 2; x <= 5; x++) {
+      setCell(horiz, cols, rows, x, 6, TileCode.RAIL);
+    }
+    const horizPath = traceRailPath(horiz, cols, rows, 3, 6);
+    expect(horizPath).not.toBeNull();
+    expect(horizPath?.length).toBe(4);
+    expect(horizPath).toContainEqual({ x: 2, y: 6 });
+    expect(horizPath).toContainEqual({ x: 5, y: 6 });
+
+    // L-shaped rail (3 horizontal + 3 vertical = 5 unique cells)
+    const lShape = createEmptyLayer(cols, rows);
+    setCell(lShape, cols, rows, 2, 2, TileCode.RAIL);
+    setCell(lShape, cols, rows, 3, 2, TileCode.RAIL);
+    setCell(lShape, cols, rows, 4, 2, TileCode.RAIL);
+    setCell(lShape, cols, rows, 4, 3, TileCode.RAIL);
+    setCell(lShape, cols, rows, 4, 4, TileCode.RAIL);
+    const lPath = traceRailPath(lShape, cols, rows, 4, 2);
+    expect(lPath).not.toBeNull();
+    expect(lPath?.length).toBe(5);
+    // Endpoints should be (2,2) and (4,4) in either order
+    const first = lPath![0];
+    const last = lPath![lPath!.length - 1];
+    expect([first, last]).toContainEqual({ x: 2, y: 2 });
+    expect([first, last]).toContainEqual({ x: 4, y: 4 });
+  });
+
+  it("verifies reachability for all 5 STARTER_WORLDS and generated Magic Shuffle stages", () => {
+    expect(STARTER_WORLDS.length).toBe(5);
+    for (const starter of STARTER_WORLDS) {
+      const doc = starter.build();
+      expect(verifyLevelReachability(doc)).toBe(true);
+    }
+
+    const biomes = ["citadel", "magma", "glacier", "ruins"] as const;
+    for (let i = 0; i < biomes.length; i++) {
+      const doc = generateMagicShuffleLevel(1001 + i * 37, biomes[i]);
+      expect(verifyLevelReachability(doc)).toBe(true);
+    }
   });
 });

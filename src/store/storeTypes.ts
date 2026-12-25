@@ -1,5 +1,6 @@
 import type {
   BiomeId,
+  CustomVoxelSprite,
   EditorTool,
   EntityArchetype,
   EntityPlacement,
@@ -12,7 +13,10 @@ import type {
   StudioMode,
   TileType,
   TiltPreset,
+  VoxelSpriteTarget,
   WinCondition,
+  WireColor,
+  WireLink,
 } from "@/engine/types";
 
 export interface EngineCallbacks {
@@ -24,6 +28,10 @@ export interface EngineCallbacks {
   ) => void;
   onLevelReplaced?: (level: LevelDocV1) => void;
   onEntitiesChanged?: (entities: EntityPlacement[]) => void;
+  onWiresChanged?: (wires: WireLink[]) => void;
+  onCustomSpritesChanged?: (
+    sprites: Partial<Record<VoxelSpriteTarget, CustomVoxelSprite>>
+  ) => void;
   onRequestThumbnail?: () => Promise<Blob | null>;
 }
 
@@ -40,6 +48,13 @@ export interface EditorStoreState {
   activeTile: TileType;
   activeEntity: EntityArchetype;
   brushSize: 1 | 2;
+
+  // Phase 2 selection, wiring & painter state
+  selectedEntityId: string | null;
+  wireDraftFrom: GridPoint | null;
+  activeWireColor: WireColor;
+  voxelPainterOpen: boolean;
+  voxelPainterTarget: VoxelSpriteTarget;
 
   tiltPreset: TiltPreset;
   showGrid: boolean;
@@ -66,7 +81,7 @@ export interface EditorStoreState {
   toast: string | null;
   hintDismissed: boolean;
 
-  // Engine listener hooks (imperative bridge to avoid React 60Hz re-renders)
+  // Engine listener hooks
   registerEngineCallbacks: (callbacks: EngineCallbacks) => void;
   clearEngineCallbacks: () => void;
 
@@ -88,6 +103,24 @@ export interface EditorStoreState {
   setBrushSize: (size: 1 | 2) => void;
   setHoverCell: (cell: GridPoint | null) => void;
 
+  // Phase 2: Entity Inspector, Wiring & Voxel Painter actions
+  selectPlacedEntity: (entityId: string | null) => void;
+  updatePlacedEntity: (
+    entityId: string,
+    patch: Partial<Omit<EntityPlacement, "id">>,
+    label?: string
+  ) => void;
+  deletePlacedEntity: (entityId: string) => void;
+  setWireDraftFrom: (cell: GridPoint | null) => void;
+  setActiveWireColor: (color: WireColor) => void;
+  addWireLink: (from: GridPoint, to: GridPoint, color?: WireColor) => boolean;
+  removeWireAtCell: (cell: GridPoint) => boolean;
+  openVoxelPainter: (open: boolean, target?: VoxelSpriteTarget) => void;
+  saveCustomSprite: (
+    target: VoxelSpriteTarget,
+    sprite: CustomVoxelSprite | null
+  ) => void;
+
   // Viewport & overlays
   setTiltPreset: (preset: TiltPreset) => void;
   cycleTiltPreset: () => void;
@@ -96,7 +129,7 @@ export interface EditorStoreState {
   toggleJumpRuler: () => void;
   toggleMute: () => void;
 
-  // Direct transactional world mutations (called by ViewportCanvas)
+  // Direct transactional world mutations
   beginTileStroke: (label: string, layer?: LayerId) => void;
   paintTileCell: (
     x: number,

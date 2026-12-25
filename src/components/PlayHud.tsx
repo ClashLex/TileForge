@@ -5,9 +5,13 @@ import {
   ArrowRight,
   Box,
   Check,
+  Crown,
+  Footprints,
+  KeyRound,
   Pencil,
   RotateCcw,
   Share2,
+  Shield,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -211,6 +215,46 @@ export default function PlayHud({
             <span>{formatTimer(hud.elapsedSec)}</span>
           </div>
 
+          {(hud.keys ?? 0) > 0 ? (
+            <div
+              id="hud-keys-badge"
+              className="vital-item"
+              style={{ color: "var(--amber)" }}
+              title={`Golden Keys: ${hud.keys}`}
+            >
+              <KeyRound size={13} />
+              <span>KEY x{hud.keys}</span>
+            </div>
+          ) : null}
+
+          {hud.hasDoubleJump ? (
+            <div
+              id="hud-boots-badge"
+              className="vital-item"
+              style={{ color: "#38bdf8" }}
+              title="Air Boots active (double jump)"
+            >
+              <Footprints size={13} />
+              <span className="vital-label" style={{ color: "#38bdf8" }}>
+                BOOTS
+              </span>
+            </div>
+          ) : null}
+
+          {hud.hasShield ? (
+            <div
+              id="hud-shield-badge"
+              className="vital-item"
+              style={{ color: "#34d399" }}
+              title="Energy Shield active (absorbs 1 hit)"
+            >
+              <Shield size={13} />
+              <span className="vital-label" style={{ color: "#34d399" }}>
+                SHIELD
+              </span>
+            </div>
+          ) : null}
+
           {hud.usingTestPin ? (
             <div className="vital-item" title="Testing from cursor pin">
               <span className="vital-label" style={{ color: "var(--teal)" }}>
@@ -312,6 +356,45 @@ export default function PlayHud({
           ) : null}
         </div>
       </div>
+
+      {hud.boss ? (
+        <div
+          id="boss-health-bar"
+          className="boss-bar-wrap float-bar"
+          role="status"
+          aria-label={`Boss ${hud.boss.name} health ${Math.ceil(hud.boss.hp)} of ${Math.ceil(hud.boss.maxHp)}`}
+        >
+          <div className="boss-bar-head">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <Crown size={13} style={{ color: "var(--amber)" }} />
+              {hud.boss.name}
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+              {hud.boss.enraged ? (
+                <span className="boss-enrage-tag">ENRAGED</span>
+              ) : null}
+              <span className="vital-label" style={{ color: "var(--text)" }}>
+                {Math.max(0, Math.ceil(hud.boss.hp))}/
+                {Math.max(1, Math.ceil(hud.boss.maxHp))}
+              </span>
+            </span>
+          </div>
+          <div className="boss-bar-track">
+            <div
+              className={`boss-bar-fill${hud.boss.enraged ? " enraged" : ""}`}
+              style={{
+                width: `${Math.max(
+                  0,
+                  Math.min(
+                    100,
+                    (hud.boss.hp / Math.max(1, hud.boss.maxHp)) * 100
+                  )
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
 
       {!embed && !hud.ended ? (
         <div

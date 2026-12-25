@@ -413,7 +413,16 @@ describe("physics simulation", () => {
       expect(isAudioMuted()).toBe(false);
       unlockAudio();
       playSimEvent({ type: "jump", x: 1, y: 2 });
+      playSimEvent({ type: "jump", x: 1, y: 2, doubleJump: true });
       playSimEvent({ type: "victory", x: 1, y: 2 });
+      playSimEvent({ type: "switch_toggle", gx: 2, gy: 3, onOffState: false });
+      playSimEvent({ type: "checkpoint", gx: 4, gy: 5 });
+      playSimEvent({ type: "key_pickup", x: 3, y: 4 });
+      playSimEvent({ type: "door_unlock", gx: 6, gy: 7 });
+      playSimEvent({ type: "powerup", x: 2, y: 2, kind: "boots" });
+      playSimEvent({ type: "powerup", x: 2, y: 2, kind: "shield" });
+      playSimEvent({ type: "shield_break", x: 2, y: 2 });
+      playSimEvent({ type: "boss_enrage", x: 8, y: 8 });
       playPaintNote("stone", 10, 18, "citadel", 1);
       playEraseNote();
       playUndoNote();
@@ -425,5 +434,346 @@ describe("physics simulation", () => {
       setAudioMuted(false);
       stopBgm();
     }).not.toThrow();
+  });
+
+  it("toggles Red/Blue Phase block solidity when ON/OFF switch is flipped", () => {
+    const level = makeLevel((play, doc) => {
+      fillRow(play, doc.cols, 15, 0, 20, TileCode.STONE);
+      setTile(play, doc.cols, 2, 14, TileCode.SPAWN);
+      // Switch above player for head-bonk, plus another switch to shoot
+      setTile(play, doc.cols, 2, 12, TileCode.SWITCH_ONOFF);
+      // Red phase wall at x=5, Blue phase wall at x=8
+      setTile(play, doc.cols, 5, 14, TileCode.PHASE_RED);
+      setTile(play, doc.cols, 8, 14, TileCode.PHASE_BLUE);
+    });
+    const sim = createSimWorld(level);
+
+    // Initially onOffState is true: RED is solid, BLUE is passable
+    expect(sim.onOffState).toBe(true);
+    sim.player.x = 4.2;
+    sim.player.y = 14.2;
+    for (let t = 0; t < 20; t++) {
+      stepSim(sim, { ...IDLE, right: true }, FIXED_DT);
+    }
+    expect(sim.player.x + sim.player.w).toBeLessThanOrEqual(5.001);
+
+    // Move under switch at (2, 12) and head-bonk it
+    sim.player.x = 2.15;
+    sim.player.y = 13.05;
+    sim.player.vx = 0;
+    sim.player.vy = -12;
+    sim.player.onGround = false;
+    let toggled = false;
+    for (let t = 0; t < 5; t++) {
+      const evs = stepSim(sim, { ...IDLE, jumpHeld: true }, FIXED_DT);
+      if (evs.some((e) => e.type === "switch_toggle" && !e.onOffState)) {
+        toggled = true;
+        break;
+      }
+    }
+    expect(toggled).toBe(true);
+    expect(sim.onOffState).toBe(false);
+
+    // Now RED at x=5 is passable, and BLUE at x=8 is solid!
+    sim.player.x = 4.2;
+    sim.player.y = 14.2;
+    sim.player.vy = 0;
+    sim.player.onGround = true;
+    for (let t = 0; t < 45; t++) {
+      stepSim(sim, { ...IDLE, right: true }, FIXED_DT);
+    }
+    expect(sim.player.x).toBeGreaterThan(5.5);
+    expect(sim.player.x + sim.player.w).toBeLessThanOrEqual(8.001);
+
+    // Wait out cooldown and shoot a switch at (10, 12) to flip back ON
+    sim.map[14 * level.cols + 10] = TileCode.SWITCH_ONOFF;
+    sim.switchCooldown = 0;
+    sim.player.x = 6.0;
+    sim.player.y = 14.2;
+    sim.player.facing = 1;
+    // Clear BLUE at x=8 so shot reaches switch at x=10
+    sim.map[14 * level.cols + 8] = TileCode.EMPTY;
+    let shotToggled = false;
+    for (let t = 0; t < 35; t++) {
+      const evs = stepSim(sim, { ...IDLE, shootPressed: t === 0 }, FIXED_DT);
+      if (evs.some((e) => e.type === "switch_toggle" && e.onOffState)) {
+        shotToggled = true;
+        break;
+      }
+    }
+    expect(shotToggled).toBe(true);
+    expect(sim.onOffState).toBe(true);
+  });
+
+  it("carries player on conveyor belts and reverses direction when ON/OFF flips", () => {
+    const level = makeLevel((play, doc) => {
+      fillRow(play, doc.cols, 15, 0, 20, TileCode.CONVEYOR_R);
+      setTile(play, doc.cols, 8, 14, TileCode.SPAWN);
+    });
+    const sim = createSimWorld(level);
+    const startX = sim.player.x;
+
+    // Idle on CONVEYOR_R with onOffState = true -> moves right
+    for (let t = 0; t < 30; t++) {
+      stepSim(sim, IDLE, FIXED_DT);
+    }
+    const afterRightX = sim.player.x;
+    expect(afterRightX).toBeGreaterThan(startX + 1.2);
+
+    // Flip ON/OFF -> conveyor reverses and pushes left
+    sim.onOffState = false;
+    for (let t = 0; t < 30; t++) {
+      stepSim(sim, IDLE, FIXED_DT);
+    }
+    expect(sim.player.x).toBeLessThan(afterRightX - 1.2);
+  });
+
+  it("grants Air Boots double-jump and Energy Shield 1-hit absorption on Spike contact", () => {
+    const level = makeLevel((play, doc) => {
+      fillRow(play, doc.cols, 15, 0, 20, TileCode.STONE);
+      setTile(play, doc.cols, 2, 14, TileCode.SPAWN);
+      setTile(play, doc.cols, 3, 14, TileCode.POWER_BOOTS);
+      setTile(play, doc.cols, 4, 14, TileCode.POWER_SHIELD);
+      setTile(play, doc.cols, 7, 14, TileCode.SPIKE);
+    });
+    const sim = createSimWorld(level);
+
+    // Walk right to pick up Boots and Shield
+    let gotBoots = false;
+    let gotShield = false;
+    for (let t = 0; t < 35; t++) {
+      const evs = stepSim(sim, { ...IDLE, right: true }, FIXED_DT);
+      if (evs.some((e) => e.type === "powerup" && e.kind === "boots")) {
+        gotBoots = true;
+      }
+      if (evs.some((e) => e.type === "powerup" && e.kind === "shield")) {
+        gotShield = true;
+      }
+    }
+    expect(gotBoots).toBe(true);
+    expect(gotShield).toBe(true);
+    expect(sim.player.hasDoubleJump).toBe(true);
+    expect(sim.player.hasShield).toBe(true);
+
+    // Jump once, wait until coyote expires in mid-air, then double-jump
+    stepSim(sim, { ...IDLE, jumpPressed: true, jumpHeld: true }, FIXED_DT);
+    for (let t = 0; t < 12; t++) {
+      stepSim(sim, { ...IDLE, jumpHeld: true }, FIXED_DT);
+    }
+    const doubleJumpEvs = stepSim(
+      sim,
+      { ...IDLE, jumpPressed: true, jumpHeld: true },
+      FIXED_DT
+    );
+    expect(
+      doubleJumpEvs.some((e) => e.type === "jump" && e.doubleJump === true)
+    ).toBe(true);
+    expect(sim.player.airJumpsLeft).toBe(0);
+
+    // Overlap spike at (7, 14) with Shield active -> shield absorbs hit, HP intact
+    const hpBefore = sim.player.hp;
+    sim.player.x = 7.1;
+    sim.player.y = 14.1;
+    sim.player.vy = 0;
+    sim.player.invulnTimer = 0;
+    const spikeEvs1 = stepSim(sim, IDLE, FIXED_DT);
+    expect(spikeEvs1.some((e) => e.type === "shield_break")).toBe(true);
+    expect(sim.player.hasShield).toBe(false);
+    expect(sim.player.hp).toBe(hpBefore);
+    expect(sim.player.vy).toBeLessThan(-8);
+
+    // Overlap spike again after invuln expires -> takes 1 HP damage
+    sim.hitstopTicks = 0;
+    sim.player.invulnTimer = 0;
+    sim.player.x = 7.1;
+    sim.player.y = 14.1;
+    sim.player.vy = 0;
+    const spikeEvs2 = stepSim(sim, IDLE, FIXED_DT);
+    expect(spikeEvs2.some((e) => e.type === "hurt")).toBe(true);
+    expect(sim.player.hp).toBe(hpBefore - 1);
+  });
+
+  it("unlocks a 2-tile Key Gate with a Golden Key and opens a wired Key Gate via Pressure Plate", () => {
+    const level = makeLevel((play, doc) => {
+      fillRow(play, doc.cols, 15, 0, 20, TileCode.STONE);
+      setTile(play, doc.cols, 2, 14, TileCode.SPAWN);
+      setTile(play, doc.cols, 3, 14, TileCode.KEY);
+      // 2-tile tall key gate at x=5, y=13..14
+      setTile(play, doc.cols, 5, 13, TileCode.LOCK_DOOR);
+      setTile(play, doc.cols, 5, 14, TileCode.LOCK_DOOR);
+      // Pressure plate at (8, 14) wired to Key Gate at (11, 14)
+      setTile(play, doc.cols, 8, 14, TileCode.PLATE);
+      setTile(play, doc.cols, 11, 14, TileCode.LOCK_DOOR);
+      doc.wires = [
+        {
+          id: "w_plate_door",
+          from: { x: 8, y: 14 },
+          to: { x: 11, y: 14 },
+          color: "teal",
+        },
+      ];
+    });
+    const sim = createSimWorld(level);
+
+    // Walk right: collect key at x=3 and unlock 2-tile gate at x=5
+    let pickedKey = false;
+    let unlockedDoor = false;
+    for (let t = 0; t < 45; t++) {
+      const evs = stepSim(sim, { ...IDLE, right: true }, FIXED_DT);
+      if (evs.some((e) => e.type === "key_pickup")) pickedKey = true;
+      if (evs.some((e) => e.type === "door_unlock")) unlockedDoor = true;
+    }
+    expect(pickedKey).toBe(true);
+    expect(unlockedDoor).toBe(true);
+    expect(sim.player.keys).toBe(0);
+    expect(sim.hiddenTiles.has(14 * level.cols + 5)).toBe(true);
+    expect(sim.hiddenTiles.has(13 * level.cols + 5)).toBe(true);
+    expect(sim.player.x).toBeGreaterThan(5.5);
+
+    // Stand on Pressure Plate at (8, 14) -> energizes wire & opens gate at (11, 14)
+    sim.player.x = 8.15;
+    sim.player.y = 14.2;
+    stepSim(sim, IDLE, FIXED_DT);
+    expect(sim.pressedPlates.has(14 * level.cols + 8)).toBe(true);
+    expect(sim.activeWireIds.has("w_plate_door")).toBe(true);
+    expect(sim.poweredCells.has(14 * level.cols + 11)).toBe(true);
+
+    // Place a slime on the plate so it stays held while player walks through x=11
+    sim.entities.push({
+      ...createSimWorld(
+        makeLevel((p, d) => {
+          d.entities.push(createEntity("slime", 8.1, 14.28, { id: "plate_slime" }));
+        })
+      ).entities[0],
+    });
+    sim.player.x = 10.2;
+    sim.player.y = 14.2;
+    for (let t = 0; t < 25; t++) {
+      stepSim(sim, { ...IDLE, right: true }, FIXED_DT);
+    }
+    expect(sim.player.x).toBeGreaterThan(11.3);
+  });
+
+  it("glides rail-riding entities smoothly along connected RAIL tiles", () => {
+    const level = makeLevel((play, doc) => {
+      fillRow(play, doc.cols, 15, 0, 20, TileCode.STONE);
+      setTile(play, doc.cols, 2, 14, TileCode.SPAWN);
+      fillRow(play, doc.cols, 10, 6, 10, TileCode.RAIL);
+      doc.entities.push(
+        createEntity("drone", 6.14, 10.14, { id: "rail_drone", speed: 4.0 })
+      );
+    });
+    const sim = createSimWorld(level);
+    const drone = sim.entities[0];
+    expect(drone.railPath).not.toBeNull();
+    expect(drone.railPath!.length).toBe(5);
+
+    const startX = drone.x;
+    let maxX = startX;
+    let bounced = false;
+    for (let t = 0; t < 90; t++) {
+      stepSim(sim, IDLE, FIXED_DT);
+      maxX = Math.max(maxX, drone.x);
+      if (drone.railDir === -1) bounced = true;
+    }
+
+    expect(maxX).toBeGreaterThan(startX + 3.0);
+    expect(bounced).toBe(true);
+    // Stays vertically centered on rail row y=10
+    expect(drone.y + drone.h * 0.5).toBeCloseTo(10.5, 2);
+  });
+
+  it("handles Boss enrage at <= 50% HP, Boss HUD info, drop, and Checkpoint revive", () => {
+    const level = makeLevel((play, doc) => {
+      fillRow(play, doc.cols, 15, 0, 20, TileCode.STONE);
+      setTile(play, doc.cols, 2, 14, TileCode.SPAWN);
+      setTile(play, doc.cols, 4, 14, TileCode.CHECKPOINT);
+      doc.entities.push({
+        ...createEntity("golem", 10, 13.6, {
+          id: "boss_golem",
+          hp: 6,
+        }),
+        isBoss: true,
+        drop: "key",
+      });
+    });
+    const sim = createSimWorld(level);
+    const boss = sim.entities[0];
+    expect(boss.isBoss).toBe(true);
+    expect(boss.maxHp).toBe(6);
+    expect(boss.w).toBeCloseTo(boss.cfg.size * 1.4, 4);
+
+    let hud = getPlayHudSnapshot(sim);
+    expect(hud.boss).toEqual({
+      name: "GOLEM BOSS",
+      hp: 6,
+      maxHp: 6,
+      enraged: false,
+    });
+    expect(hud.checkpointActive).toBe(false);
+
+    // Activate checkpoint at (4, 14) with 3 HP -> heals to 4 HP
+    sim.player.hp = 3;
+    sim.player.x = 4.15;
+    sim.player.y = 14.2;
+    const cpEvs = stepSim(sim, IDLE, FIXED_DT);
+    expect(cpEvs.some((e) => e.type === "checkpoint")).toBe(true);
+    expect(sim.checkpoint).toEqual({ x: 4, y: 14 });
+    expect(sim.player.hp).toBe(4);
+    expect(getPlayHudSnapshot(sim).checkpointActive).toBe(true);
+
+    // Shoot boss 3 times (6 -> 3 HP <= 50%) to trigger enrage
+    sim.player.x = 7.0;
+    sim.player.y = 14.2;
+    sim.player.facing = 1;
+    let enragedEvent = false;
+    for (let shot = 0; shot < 3; shot++) {
+      sim.player.shootCooldown = 0;
+      for (let t = 0; t < 25; t++) {
+        sim.hitstopTicks = 0;
+        const evs = stepSim(sim, { ...IDLE, shootPressed: t === 0 }, FIXED_DT);
+        if (evs.some((e) => e.type === "boss_enrage")) enragedEvent = true;
+        if (boss.hp === 6 - (shot + 1)) break;
+      }
+    }
+    expect(enragedEvent).toBe(true);
+    expect(boss.enraged).toBe(true);
+    hud = getPlayHudSnapshot(sim);
+    expect(hud.boss?.enraged).toBe(true);
+    expect(hud.boss?.hp).toBe(3);
+
+    // Defeat boss -> drops key
+    let droppedKey = false;
+    for (let shot = 0; shot < 4; shot++) {
+      sim.player.shootCooldown = 0;
+      for (let t = 0; t < 25; t++) {
+        sim.hitstopTicks = 0;
+        const evs = stepSim(sim, { ...IDLE, shootPressed: t === 0 }, FIXED_DT);
+        if (evs.some((e) => e.type === "key_pickup")) droppedKey = true;
+        if (!boss.alive) break;
+      }
+      if (!boss.alive) break;
+    }
+    expect(boss.alive).toBe(false);
+    expect(droppedKey).toBe(true);
+    expect(sim.player.keys).toBe(1);
+    expect(getPlayHudSnapshot(sim).boss).toBeNull();
+
+    // Lethal fall revives player at checkpoint once, second lethal fall ends in defeat
+    sim.hitstopTicks = 0;
+    sim.player.y = sim.rows + 5;
+    const reviveEvs = stepSim(sim, IDLE, FIXED_DT);
+    expect(sim.ended).toBe(false);
+    expect(sim.checkpointReviveUsed).toBe(true);
+    expect(sim.player.hp).toBe(sim.player.maxHp);
+    expect(sim.player.x).toBeCloseTo(4.175, 3);
+    expect(reviveEvs.some((e) => e.type === "checkpoint")).toBe(true);
+    expect(reviveEvs.some((e) => e.type === "heal")).toBe(true);
+
+    sim.player.y = sim.rows + 5;
+    const defeatEvs = stepSim(sim, IDLE, FIXED_DT);
+    expect(sim.ended).toBe(true);
+    expect(sim.won).toBe(false);
+    expect(defeatEvs.some((e) => e.type === "defeat")).toBe(true);
   });
 });

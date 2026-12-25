@@ -14,6 +14,7 @@ import { generateMagicShuffleLevel, inBounds } from "@/engine/grid";
 import {
   TileCode,
   type BiomeId,
+  type CustomVoxelSprite,
   type EditorTool,
   type EntityArchetype,
   type GridPoint,
@@ -22,7 +23,10 @@ import {
   type PlayHudSnapshot,
   type TileType,
   type TiltPreset,
+  type VoxelSpriteTarget,
   type WinCondition,
+  type WireColor,
+  type WireLink,
 } from "@/engine/types";
 import {
   CommandHistory,
@@ -44,6 +48,19 @@ const PLAY_ONLY_TILES = new Set<TileType>([
   "lava",
   "crumble",
   "oneway",
+  "switch_onoff",
+  "phase_red",
+  "phase_blue",
+  "spike",
+  "conveyor_r",
+  "conveyor_l",
+  "checkpoint",
+  "key",
+  "lock_door",
+  "rail",
+  "power_boots",
+  "power_shield",
+  "plate",
 ]);
 
 const AUTOSAVE_DEBOUNCE_MS = 900;
@@ -87,16 +104,7 @@ function clearAutosaveTimer(): void {
 }
 
 function cloneWorkingLevelForCommand(level: LevelDocV1): LevelDocV1 {
-  return {
-    ...level,
-    player: { ...level.player },
-    layers: {
-      bg: level.layers.bg.slice(),
-      play: level.layers.play.slice(),
-      fg: level.layers.fg.slice(),
-    },
-    entities: cloneEntityList(level.entities),
-  };
+  return cloneLevelDoc(level);
 }
 
 export const useEditorStore = create<EditorStoreState>((set, get) => {
@@ -205,6 +213,8 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
       level: after,
       dirty: isDirty,
       mode: "build",
+      selectedEntityId: null,
+      wireDraftFrom: null,
       testPin: nextPin,
       lastGhostTrail: [],
       playHud: makeInitialPlayHud(after),
@@ -232,6 +242,12 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
     activeTile: "stone",
     activeEntity: "slime",
     brushSize: 1,
+
+    selectedEntityId: null,
+    wireDraftFrom: null,
+    activeWireColor: "teal",
+    voxelPainterOpen: false,
+    voxelPainterTarget: "player",
 
     tiltPreset: "diorama",
     showGrid: true,
@@ -290,6 +306,9 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
       clearAutosaveTimer();
       set({
         mode: "play",
+        selectedEntityId: null,
+        wireDraftFrom: null,
+        voxelPainterOpen: false,
         testPin: fromCursor !== undefined ? fromCursor : state.testPin,
         worldPopoverOpen: false,
         commandPaletteOpen: false,
@@ -361,7 +380,9 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
       } else if (
         nextTool === "eraser" ||
         nextTool === "entity" ||
-        nextTool === "eyedropper"
+        nextTool === "eyedropper" ||
+        nextTool === "select" ||
+        nextTool === "wire"
       ) {
         nextTool = "brush";
       }
@@ -389,6 +410,219 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
       if (prev === cell) return;
       if (prev && cell && prev.x === cell.x && prev.y === cell.y) return;
       set({ hoverCell: cell });
+    },
+
+    selectPlacedEntity(entityId) {
+      if (entityId === null) {
+        set({ selectedEntityId: null });
+        return;
+      }
+      const exists = get().level.entities.some((e) => e.id === entityId);
+      set({ selectedEntityId: exists ? entityId : null });
+    },
+
+    updatePlacedEntity(entityId, patch, label) {
+      const state = get();
+      const level = state.level;
+      if (!level.entities.some((e) => e.id === entityId)) return;
+
+      if (history.isStrokeActive()) {
+        const committed = history.commitTileStroke();
+        if (committed) syncAfterMutation(level);
+      }
+
+      const before = cloneEntityList(level.entities);
+      const after = before.map((ent) => {
+        if (ent.id !== entityId) return ent;
+        return {
+          ...ent,
+          ...patch,
+          id: ent.id,
+          behaviors: patch.behaviors
+            ? patch.behaviors.map((b) => ({ ...b }))
+            : ent.behaviors.map((b) => ({ ...b })),
+        };
+      });
+
+      history.push(new EntityListCommand(label ?? "Edit Entity", before, after));
+
+      const nextLevel: LevelDocV1 = {
+        ...level,
+        entities: after,
+        updatedAt: Date.now(),
+      };
+      engineCallbacks.onEntitiesChanged?.(after);
+      syncAfterMutation(nextLevel);
+    },
+
+    deletePlacedEntity(entityId) {
+      const state = get();
+      const level = state.level;
+      if (!level.entities.some((e) => e.id === entityId)) return;
+
+      if (history.isStrokeActive()) {
+        const committed = history.commitTileStroke();
+        if (committed) syncAfterMutation(level);
+      }
+
+      const before = cloneEntityList(level.entities);
+      const after = cloneEntityList(
+        level.entities.filter((e) => e.id !== entityId)
+      );
+
+      history.push(new EntityListCommand("Delete Entity", before, after));
+
+      const nextLevel: LevelDocV1 = {
+        ...level,
+        entities: after,
+        updatedAt: Date.now(),
+      };
+      if (state.selectedEntityId === entityId) {
+        set({ selectedEntityId: null });
+      }
+      engineCallbacks.onEntitiesChanged?.(after);
+      syncAfterMutation(nextLevel);
+    },
+
+    setWireDraftFrom(cell) {
+      set({ wireDraftFrom: cell ? { x: cell.x, y: cell.y } : null });
+    },
+
+    setActiveWireColor(color: WireColor) {
+      set({ activeWireColor: color });
+    },
+
+    addWireLink(from, to, color) {
+      const state = get();
+      const level = state.level;
+      if (
+        !inBounds(from.x, from.y, level.cols, level.rows) ||
+        !inBounds(to.x, to.y, level.cols, level.rows)
+      ) {
+        return false;
+      }
+      if (from.x === to.x && from.y === to.y) {
+        return false;
+      }
+
+      const existing = level.wires ?? [];
+      if (existing.length >= 64) {
+        return false;
+      }
+      const isDuplicate = existing.some(
+        (w) =>
+          w.from.x === from.x &&
+          w.from.y === from.y &&
+          w.to.x === to.x &&
+          w.to.y === to.y
+      );
+      if (isDuplicate) {
+        return false;
+      }
+
+      if (history.isStrokeActive()) {
+        const committed = history.commitTileStroke();
+        if (committed) syncAfterMutation(level);
+      }
+
+      const before = cloneLevelDoc(level);
+      const after = cloneLevelDoc(level);
+      const wireColor = color ?? state.activeWireColor;
+      const newWire: WireLink = {
+        id: `w_${from.x}_${from.y}_${to.x}_${to.y}`,
+        from: { x: from.x, y: from.y },
+        to: { x: to.x, y: to.y },
+        color: wireColor,
+      };
+      after.wires = [...(after.wires ?? []), newWire];
+      after.updatedAt = Date.now();
+
+      history.push(new FullLevelCommand("Add wire", before, after));
+      set({ wireDraftFrom: null });
+      engineCallbacks.onWiresChanged?.(after.wires);
+      syncAfterMutation(after);
+      get().pushToast("Connected wire");
+      return true;
+    },
+
+    removeWireAtCell(cell) {
+      const state = get();
+      const level = state.level;
+      const existing = level.wires ?? [];
+      const remaining = existing.filter(
+        (w) =>
+          !(
+            (w.from.x === cell.x && w.from.y === cell.y) ||
+            (w.to.x === cell.x && w.to.y === cell.y)
+          )
+      );
+      if (remaining.length === existing.length) {
+        return false;
+      }
+
+      if (history.isStrokeActive()) {
+        const committed = history.commitTileStroke();
+        if (committed) syncAfterMutation(level);
+      }
+
+      const before = cloneLevelDoc(level);
+      const after = cloneLevelDoc(level);
+      after.wires = remaining.map((w) => ({
+        id: w.id,
+        from: { ...w.from },
+        to: { ...w.to },
+        color: w.color,
+      }));
+      after.updatedAt = Date.now();
+
+      history.push(new FullLevelCommand("Remove wire", before, after));
+      engineCallbacks.onWiresChanged?.(after.wires);
+      syncAfterMutation(after);
+      return true;
+    },
+
+    openVoxelPainter(open, target) {
+      set((s) => ({
+        voxelPainterOpen: open,
+        voxelPainterTarget: target ?? s.voxelPainterTarget,
+      }));
+    },
+
+    saveCustomSprite(target: VoxelSpriteTarget, sprite: CustomVoxelSprite | null) {
+      const state = get();
+      const level = state.level;
+
+      if (history.isStrokeActive()) {
+        const committed = history.commitTileStroke();
+        if (committed) syncAfterMutation(level);
+      }
+
+      const before = cloneLevelDoc(level);
+      const after = cloneLevelDoc(level);
+      const nextSprites: Partial<Record<VoxelSpriteTarget, CustomVoxelSprite>> = {
+        ...(after.customSprites ?? {}),
+      };
+
+      if (sprite === null) {
+        delete nextSprites[target];
+      } else {
+        nextSprites[target] = {
+          size: sprite.size,
+          palette: sprite.palette.slice(),
+          voxels: sprite.voxels.slice(),
+        };
+      }
+
+      after.customSprites =
+        Object.keys(nextSprites).length > 0 ? nextSprites : undefined;
+      after.updatedAt = Date.now();
+
+      const label = sprite ? `Custom ${target} model` : `Reset ${target} model`;
+      history.push(new FullLevelCommand(label, before, after));
+      engineCallbacks.onCustomSpritesChanged?.(after.customSprites ?? {});
+      engineCallbacks.onLevelReplaced?.(after);
+      syncAfterMutation(after);
+      get().pushToast("Saved custom voxel model");
     },
 
     setTiltPreset(preset) {
@@ -800,6 +1034,8 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
         projectId: nextProjectId,
         dirty: false,
         mode: "build",
+        selectedEntityId: null,
+        wireDraftFrom: null,
         testPin: null,
         lastGhostTrail: [],
         playHud: makeInitialPlayHud(cloned),
@@ -844,6 +1080,8 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
 
       const nextLevel = res.fullReplace ?? working;
       if (res.fullReplace) {
+        engineCallbacks.onWiresChanged?.(nextLevel.wires ?? []);
+        engineCallbacks.onCustomSpritesChanged?.(nextLevel.customSprites ?? {});
         engineCallbacks.onLevelReplaced?.(nextLevel);
       } else {
         if (res.layer && res.dirtyCells.length > 0) {
@@ -857,6 +1095,16 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
         if (res.entitiesChanged) {
           engineCallbacks.onEntitiesChanged?.(nextLevel.entities);
         }
+      }
+
+      if (
+        state.selectedEntityId &&
+        !nextLevel.entities.some((e) => e.id === state.selectedEntityId)
+      ) {
+        set({ selectedEntityId: null });
+      }
+      if (res.fullReplace && state.wireDraftFrom !== null) {
+        set({ wireDraftFrom: null });
       }
 
       syncAfterMutation(nextLevel);
@@ -874,6 +1122,8 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
 
       const nextLevel = res.fullReplace ?? working;
       if (res.fullReplace) {
+        engineCallbacks.onWiresChanged?.(nextLevel.wires ?? []);
+        engineCallbacks.onCustomSpritesChanged?.(nextLevel.customSprites ?? {});
         engineCallbacks.onLevelReplaced?.(nextLevel);
       } else {
         if (res.layer && res.dirtyCells.length > 0) {
@@ -887,6 +1137,16 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
         if (res.entitiesChanged) {
           engineCallbacks.onEntitiesChanged?.(nextLevel.entities);
         }
+      }
+
+      if (
+        state.selectedEntityId &&
+        !nextLevel.entities.some((e) => e.id === state.selectedEntityId)
+      ) {
+        set({ selectedEntityId: null });
+      }
+      if (res.fullReplace && state.wireDraftFrom !== null) {
+        set({ wireDraftFrom: null });
       }
 
       syncAfterMutation(nextLevel);

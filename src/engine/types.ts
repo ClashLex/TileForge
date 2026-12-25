@@ -1,5 +1,5 @@
 /**
- * Shared types and locked contracts for TileForge 2.5D.
+ * Shared types and locked contracts for TileForge 2.5D (Phase 1 + Phase 2).
  *
  * Coordinate system (Grid / Sim):
  * - Origin (0, 0) is the TOP-LEFT corner of the level grid.
@@ -24,6 +24,8 @@ export const TILE_PX = 40;
 export type LayerId = "bg" | "play" | "fg";
 export type BiomeId = "citadel" | "magma" | "glacier" | "ruins";
 export type WinCondition = "portal" | "collect_all" | "defeat_all";
+export type WireColor = "amber" | "teal" | "crimson" | "sky";
+export type EntityDrop = "none" | "coin" | "key" | "heart";
 
 export type TileType =
   | "empty"
@@ -39,7 +41,20 @@ export type TileType =
   | "portal"
   | "spawn"
   | "pillar"
-  | "torch";
+  | "torch"
+  | "switch_onoff"
+  | "phase_red"
+  | "phase_blue"
+  | "spike"
+  | "conveyor_r"
+  | "conveyor_l"
+  | "checkpoint"
+  | "key"
+  | "lock_door"
+  | "rail"
+  | "power_boots"
+  | "power_shield"
+  | "plate";
 
 export const TileCode = {
   EMPTY: 0,
@@ -56,6 +71,20 @@ export const TileCode = {
   SPAWN: 11,
   PILLAR: 12,
   TORCH: 13,
+  // Phase 2 combinatorial gizmos & power-ups (strictly additive for v1 compatibility)
+  SWITCH_ONOFF: 14,
+  PHASE_RED: 15,
+  PHASE_BLUE: 16,
+  SPIKE: 17,
+  CONVEYOR_R: 18,
+  CONVEYOR_L: 19,
+  CHECKPOINT: 20,
+  KEY: 21,
+  LOCK_DOOR: 22,
+  RAIL: 23,
+  POWER_BOOTS: 24,
+  POWER_SHIELD: 25,
+  PLATE: 26,
 } as const;
 
 export type TileCodeValue = (typeof TileCode)[keyof typeof TileCode];
@@ -67,6 +96,8 @@ export type EntityArchetype =
   | "golem"
   | "companion"
   | "crystal";
+
+export type VoxelSpriteTarget = "player" | EntityArchetype;
 
 export type BehaviorTrigger =
   | "always"
@@ -104,9 +135,35 @@ export interface EntityPlacement {
   /** Movement speed in tiles/sec. */
   speed: number;
   hp: number;
-  /** Square bounding size in tile units (e.g. 0.7 for slime). */
+  /** Square bounding size in tile units (e.g. 0.72 for slime). */
   size: number;
   behaviors: BehaviorRule[];
+  /** Phase 2: Promoted boss gets 1.45x scale, golden crown, boss HP bar, and <50% HP enrage. */
+  isBoss?: boolean;
+  /** Phase 2: Item dropped when defeated. */
+  drop?: EntityDrop;
+}
+
+export interface GridPoint {
+  x: number;
+  y: number;
+}
+
+export interface WireLink {
+  id: string;
+  from: GridPoint;
+  to: GridPoint;
+  color: WireColor;
+}
+
+/**
+ * Compact 8x8x8 custom voxel model (512 cells: 0 = air, 1..N = palette index 1-based).
+ * Stored flat in Y-major order: idx = y * 64 + z * 8 + x.
+ */
+export interface CustomVoxelSprite {
+  size: 8;
+  palette: string[];
+  voxels: number[];
 }
 
 export interface PlayerConfig {
@@ -142,6 +199,10 @@ export interface LevelDocV1 {
   layers: LevelLayers;
   entities: EntityPlacement[];
   updatedAt: number;
+  /** Phase 2 optional spatial signal wires (sensor cell -> actuator cell). */
+  wires?: WireLink[];
+  /** Phase 2 optional 8x8x8 custom voxel models keyed by target ("player" | archetype). */
+  customSprites?: Partial<Record<VoxelSpriteTarget, CustomVoxelSprite>>;
 }
 
 export type StudioMode = "build" | "play";
@@ -152,7 +213,9 @@ export type EditorTool =
   | "line"
   | "fill"
   | "eyedropper"
-  | "entity";
+  | "entity"
+  | "select"
+  | "wire";
 export type TiltPreset = "classic" | "diorama" | "flat";
 
 export type GhostState = "run" | "jump" | "fall" | "wall" | "dash" | "dead";
@@ -168,7 +231,7 @@ export interface GhostSample {
 }
 
 export type SimEvent =
-  | { type: "jump"; x: number; y: number; wall?: boolean }
+  | { type: "jump"; x: number; y: number; wall?: boolean; doubleJump?: boolean }
   | { type: "land"; x: number; y: number; impactSpeed: number }
   | { type: "bounce"; x: number; y: number }
   | { type: "dash"; x: number; y: number; dirX: number; dirY: number }
@@ -186,7 +249,22 @@ export type SimEvent =
   | { type: "victory"; x: number; y: number }
   | { type: "defeat"; x: number; y: number }
   | { type: "chime"; x: number; y: number }
-  | { type: "burst_fx"; x: number; y: number; color: string };
+  | { type: "burst_fx"; x: number; y: number; color: string }
+  // Phase 2 events
+  | { type: "switch_toggle"; gx: number; gy: number; onOffState: boolean }
+  | { type: "checkpoint"; gx: number; gy: number }
+  | { type: "key_pickup"; x: number; y: number }
+  | { type: "door_unlock"; gx: number; gy: number }
+  | { type: "powerup"; x: number; y: number; kind: "boots" | "shield" }
+  | { type: "shield_break"; x: number; y: number }
+  | { type: "boss_enrage"; x: number; y: number };
+
+export interface BossHudInfo {
+  name: string;
+  hp: number;
+  maxHp: number;
+  enraged: boolean;
+}
 
 export interface PlayHudSnapshot {
   hp: number;
@@ -201,6 +279,13 @@ export interface PlayHudSnapshot {
   ended: boolean;
   won: boolean;
   usingTestPin: boolean;
+  // Phase 2 vitals
+  keys?: number;
+  hasDoubleJump?: boolean;
+  hasShield?: boolean;
+  onOffState?: boolean;
+  checkpointActive?: boolean;
+  boss?: BossHudInfo | null;
 }
 
 export interface ProjectSummary {
@@ -254,6 +339,11 @@ export interface SimPlayer {
   score: number;
   standingTileCode: number;
   lastJumpWasWall: boolean;
+  // Phase 2 abilities & pickups
+  keys: number;
+  hasDoubleJump: boolean;
+  airJumpsLeft: number;
+  hasShield: boolean;
 }
 
 export interface SimEntity {
@@ -276,10 +366,17 @@ export interface SimEntity {
   hitFlashTimer: number;
   orbitPhase: number;
   hp: number;
+  maxHp: number;
   alive: boolean;
   onGround: boolean;
   floater: boolean;
   hostile: boolean;
+  // Phase 2 boss & rail tracking
+  isBoss: boolean;
+  enraged: boolean;
+  railPath: GridPoint[] | null;
+  railProgress: number;
+  railDir: 1 | -1;
 }
 
 export interface SimShot {
@@ -310,10 +407,25 @@ export interface SimWorld {
   playerConfig: PlayerConfig;
   /** Mutable runtime copy of play layer tile codes (never mutates LevelDocV1). */
   map: Uint8Array;
-  /** Indices of removed coins / broken crates / fallen crumble tiles. */
+  /** Indices of removed coins / broken crates / fallen crumble / unlocked doors / collected pickups. */
   hiddenTiles: Set<number>;
   /** Active crumbling blocks keyed by cell index. */
   crumbling: Map<number, CrumbleTileState>;
+  /** Phase 2 global ON/OFF switch channel (true = RED solid, false = BLUE solid). */
+  onOffState: boolean;
+  /** Cooldown preventing rapid switch flutter. */
+  switchCooldown: number;
+  /** Active checkpoint cell if touched. */
+  checkpoint: GridPoint | null;
+  checkpointReviveUsed: boolean;
+  /** Spatial wires copied from level. */
+  wires: WireLink[];
+  /** Wire IDs currently energized this tick (for antline glow). */
+  activeWireIds: Set<string>;
+  /** Cell indices currently energized by an incoming wire. */
+  poweredCells: Set<number>;
+  /** Cell indices of active pressed pressure plates. */
+  pressedPlates: Set<number>;
   tick: number;
   elapsedSec: number;
   hitstopTicks: number;
@@ -331,11 +443,6 @@ export interface SimWorld {
   ghostTrail: GhostSample[];
 }
 
-export interface GridPoint {
-  x: number;
-  y: number;
-}
-
 export interface TileCatalogItem {
   id: TileType;
   code: TileCodeValue;
@@ -345,7 +452,7 @@ export interface TileCatalogItem {
   defaultLayer: LayerId;
   color: string;
   accentColor: string;
-  category: "terrain" | "mechanics" | "decor" | "utility";
+  category: "terrain" | "mechanics" | "gizmos" | "decor" | "utility";
   description: string;
 }
 

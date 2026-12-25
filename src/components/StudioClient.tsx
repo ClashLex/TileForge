@@ -4,11 +4,13 @@ import React, { Component, useEffect } from "react";
 import dynamic from "next/dynamic";
 import CommandPalette from "@/components/CommandPalette";
 import CreatorDock from "@/components/CreatorDock";
+import EntityInspector from "@/components/EntityInspector";
 import PlayHud from "@/components/PlayHud";
 import ProjectsDrawer from "@/components/ProjectsDrawer";
 import RadialWheel from "@/components/RadialWheel";
 import ShareModal from "@/components/ShareModal";
 import TopHud from "@/components/TopHud";
+import VoxelPainterModal from "@/components/VoxelPainterModal";
 import { decodeLevelFromHash } from "@/engine/codec";
 import { useEditorStore } from "@/store/editorStore";
 
@@ -95,12 +97,14 @@ export default function StudioClient() {
         <ViewportCanvas />
         <div className="hud-layer">
           <TopHud />
+          <EntityInspector />
           <CreatorDock />
           <PlayHud onTouchInput={handleTouchInput} />
           <RadialWheel />
           <CommandPalette />
           <ShareModal />
           <ProjectsDrawer />
+          <VoxelPainterModal />
           {toast ? (
             <div id="studio-toast" className="toast-pill float-bar" role="status">
               {toast}

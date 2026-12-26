@@ -355,6 +355,8 @@ export class TileForgeEngine implements ITileForgeEngine {
   private curCamY = 9;
   private targetZoom = 1;
   private curZoom = 1;
+  private targetBaseHalfH = 11;
+  private curBaseHalfH = 11;
   private shakeIntensity = 0;
   private elapsed = 0;
 
@@ -687,12 +689,38 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.rebuildSelectedEntityOverlay();
 
     if (isNewStage) {
-      this.targetCamX = level.cols * 0.5;
-      this.targetCamY = level.rows * 0.5;
-      this.curCamX = this.targetCamX;
-      this.curCamY = this.targetCamY;
+      const baseHalfH = this.computeBaseHalfHeight();
+      this.targetBaseHalfH = baseHalfH;
+      this.curBaseHalfH = baseHalfH;
       this.targetZoom = 1;
       this.curZoom = 1;
+
+      const { aspect } = this.getViewportMetrics();
+      const halfW = baseHalfH * aspect;
+      const viewW = halfW * 2;
+
+      let camX = level.cols * 0.5;
+      const camY = level.rows * 0.5;
+
+      if (viewW < level.cols) {
+        let spawnX = Math.min(4, level.cols * 0.25);
+        const playLayer = level.layers.play;
+        for (let idx = 0; idx < playLayer.length; idx++) {
+          if (playLayer[idx] === TileCode.SPAWN) {
+            spawnX = (idx % level.cols) + 0.5;
+            break;
+          }
+        }
+        const marginX = Math.max(0.5, halfW - 0.5);
+        const minCamX = Math.min(level.cols * 0.5, marginX);
+        const maxCamX = Math.max(level.cols * 0.5, level.cols - marginX);
+        camX = THREE.MathUtils.clamp(spawnX, minCamX, maxCamX);
+      }
+
+      this.targetCamX = camX;
+      this.targetCamY = camY;
+      this.curCamX = camX;
+      this.curCamY = camY;
       this.updateCameraFrustum();
       this.updateCameraTransform(true);
     }
@@ -1027,12 +1055,15 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.playerSquashY = 1;
     this.playerSquashVel = 0;
 
-    // Initial zoom-in toward player spawn.
+    // Initial framing toward player spawn.
+    const { aspect } = this.getViewportMetrics();
+    const isPortrait = aspect < 0.85;
     const px = sim.player.x + sim.player.w * 0.5;
     const py = sim.rows - (sim.player.y + sim.player.h * 0.5);
+    this.targetBaseHalfH = this.computeBaseHalfHeight("play");
+    this.targetZoom = 1.0;
     this.targetCamX = px;
-    this.targetCamY = py + 0.6;
-    this.targetZoom = 1.24;
+    this.targetCamY = py + (isPortrait ? -1.1 : 0.6);
 
     this.syncDynamicPlayTiles(sim, level.layers.play);
     this.updateWirePlayVisuals(sim);
@@ -1124,14 +1155,36 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.syncEntities(level.entities);
     this.setOverlayFlags(this.overlayFlags);
 
+    this.targetBaseHalfH = this.computeBaseHalfHeight("build");
+    this.targetZoom = 1.0;
+
     if (keepCameraOn) {
-      this.targetCamX = THREE.MathUtils.clamp(keepCameraOn.x, 4, level.cols - 4);
-      this.targetCamY = THREE.MathUtils.clamp(level.rows - keepCameraOn.y, 3, level.rows - 3);
-      this.targetZoom = 1.05;
+      const { aspect } = this.getViewportMetrics();
+      const buildHalfH = this.targetBaseHalfH;
+      const buildHalfW = buildHalfH * aspect;
+      if (buildHalfW * 2 >= level.cols) {
+        this.targetCamX = level.cols * 0.5;
+      } else {
+        const marginX = Math.max(0.5, buildHalfW - 0.5);
+        this.targetCamX = THREE.MathUtils.clamp(
+          keepCameraOn.x,
+          Math.min(level.cols * 0.5, marginX),
+          Math.max(level.cols * 0.5, level.cols - marginX)
+        );
+      }
+      if (buildHalfH * 2 >= level.rows) {
+        this.targetCamY = level.rows * 0.5;
+      } else {
+        const marginY = Math.max(0.5, buildHalfH - 0.5);
+        this.targetCamY = THREE.MathUtils.clamp(
+          level.rows - keepCameraOn.y,
+          Math.min(level.rows * 0.5, marginY),
+          Math.max(level.rows * 0.5, level.rows - marginY)
+        );
+      }
     } else {
       this.targetCamX = level.cols * 0.5;
       this.targetCamY = level.rows * 0.5;
-      this.targetZoom = 1.0;
     }
   }
 
@@ -1156,13 +1209,36 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.updateWirePlayVisuals(sim);
     this.updateCheckpointVisuals(sim);
 
-    // Player camera tracking with look-ahead & soft stage clamping.
+    // Player camera tracking with look-ahead & dynamic viewport-aware stage clamping.
     const px = THREE.MathUtils.lerp(sim.player.prevX, sim.player.x, alpha) + sim.player.w * 0.5;
     const py = THREE.MathUtils.lerp(sim.player.prevY, sim.player.y, alpha) + sim.player.h * 0.5;
-    const lookX = THREE.MathUtils.clamp(sim.player.vx * 0.24, -2.6, 2.6);
-    const lookY = 0.55;
-    this.targetCamX = THREE.MathUtils.clamp(px + lookX, 5.5, Math.max(5.5, sim.cols - 5.5));
-    this.targetCamY = THREE.MathUtils.clamp(sim.rows - py + lookY, 4.0, Math.max(4.0, sim.rows - 3.5));
+    const { aspect } = this.getViewportMetrics();
+    const isPortrait = aspect < 0.85;
+    const halfH = this.curBaseHalfH / this.curZoom;
+    const halfW = halfH * aspect;
+
+    const maxLookX = isPortrait ? 1.4 : 2.6;
+    const lookX = THREE.MathUtils.clamp(sim.player.vx * 0.24, -maxLookX, maxLookX);
+    const lookY = isPortrait ? -1.1 : 0.55;
+
+    const marginX = Math.max(0.6, halfW - 0.6);
+    const minX = sim.cols <= marginX * 2 ? sim.cols * 0.5 : marginX;
+    const maxX = sim.cols <= marginX * 2 ? sim.cols * 0.5 : sim.cols - marginX;
+
+    const marginY = Math.max(0.8, halfH - 0.8);
+    let minY: number;
+    let maxY: number;
+    if (sim.rows <= marginY * 2) {
+      const baseY = sim.rows * 0.5 + (isPortrait ? -1.1 : 0);
+      minY = baseY;
+      maxY = baseY;
+    } else {
+      minY = Math.max(0.8, marginY - (isPortrait ? 1.4 : 0));
+      maxY = Math.max(minY, sim.rows - marginY);
+    }
+
+    this.targetCamX = THREE.MathUtils.clamp(px + lookX, minX, maxX);
+    this.targetCamY = THREE.MathUtils.clamp(sim.rows - py + lookY, minY, maxY);
 
     // Fade foreground layer smoothly when player approaches any fg block.
     const playerNearFg = this.isPlayerNearFg(sim.player.x + sim.player.w * 0.5, sim.player.y + sim.player.h * 0.5);
@@ -1228,32 +1304,36 @@ export class TileForgeEngine implements ITileForgeEngine {
   panBy(dx: number, dy: number): void {
     const rect = this.canvas.getBoundingClientRect();
     const h = Math.max(1, rect.height);
-    const viewH = this.getBaseViewHeight() / this.curZoom;
+    const viewH = (this.curBaseHalfH * 2) / this.curZoom;
     const unitsPerPx = viewH / h;
     this.targetCamX -= dx * unitsPerPx;
     this.targetCamY += dy * unitsPerPx;
   }
 
-  zoomAt(clientX: number, clientY: number, deltaY: number): void {
+  zoomByFactor(clientX: number, clientY: number, factor: number): void {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
+    if (!Number.isFinite(factor) || factor <= 0) return;
 
-    const factor = deltaY > 0 ? 0.90 : 1.11;
     const oldZoom = this.targetZoom;
-    const newZoom = THREE.MathUtils.clamp(oldZoom * factor, 0.55, 2.8);
+    const newZoom = THREE.MathUtils.clamp(oldZoom * factor, 0.42, 3.2);
     if (newZoom === oldZoom) return;
 
-    // Anchor zoom smoothly around cursor NDC offset.
+    // Anchor zoom smoothly around cursor or pinch midpoint NDC offset.
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
     const aspect = rect.width / rect.height;
-    const baseHalfH = this.getBaseViewHeight() * 0.5;
-    const oldHalfH = baseHalfH / oldZoom;
-    const newHalfH = baseHalfH / newZoom;
+    const oldHalfH = this.targetBaseHalfH / oldZoom;
+    const newHalfH = this.targetBaseHalfH / newZoom;
 
     this.targetCamX += nx * aspect * (oldHalfH - newHalfH);
     this.targetCamY += ny * (oldHalfH - newHalfH);
     this.targetZoom = newZoom;
+  }
+
+  zoomAt(clientX: number, clientY: number, deltaY: number): void {
+    const factor = deltaY > 0 ? 0.90 : 1.11;
+    this.zoomByFactor(clientX, clientY, factor);
   }
 
   async captureThumbnailBlob(): Promise<Blob | null> {
@@ -1387,6 +1467,9 @@ export class TileForgeEngine implements ITileForgeEngine {
     const width = Math.max(1, parent?.clientWidth || this.canvas.clientWidth || 1280);
     const height = Math.max(1, parent?.clientHeight || this.canvas.clientHeight || 720);
     this.renderer.setSize(width, height, false);
+    const baseHalfH = this.computeBaseHalfHeight();
+    this.targetBaseHalfH = baseHalfH;
+    this.curBaseHalfH = baseHalfH;
     this.updateCameraFrustum();
   }
 
@@ -1470,21 +1553,60 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.resize();
   }
 
-  private getBaseViewHeight(): number {
+  private getViewportMetrics(): { width: number; height: number; aspect: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    const parent = this.canvas.parentElement;
+    const width = Math.max(
+      1,
+      rect.width || this.canvas.clientWidth || parent?.clientWidth || 1280
+    );
+    const height = Math.max(
+      1,
+      rect.height || this.canvas.clientHeight || parent?.clientHeight || 720
+    );
+    return { width, height, aspect: width / height };
+  }
+
+  private computeBaseHalfHeight(mode: "build" | "play" = this.mode): number {
     const rows = this.currentLevel?.rows ?? 18;
-    return rows + 4.4;
+    const cols = this.currentLevel?.cols ?? 32;
+    const { width, height, aspect } = this.getViewportMetrics();
+    const isCompactLandscape = height <= 500 && aspect >= 1.2;
+    const isPortrait = aspect < 0.85;
+
+    if (mode === "play") {
+      const basePlayH = isCompactLandscape
+        ? Math.min(rows + 0.5, 10.0)
+        : Math.min(rows + 0.6, 12.0);
+      const minPlayW =
+        width < 600
+          ? Math.min(cols + 0.6, 10.2)
+          : Math.min(cols + 0.6, 12.0);
+      const viewH = Math.max(basePlayH, minPlayW / Math.max(0.35, aspect));
+      return viewH * 0.5;
+    }
+
+    if (isPortrait) {
+      const targetBuildW =
+        width < 600
+          ? Math.min(cols + 1.5, 12.5)
+          : Math.min(cols + 1.5, 18.0);
+      const viewH = Math.max(rows + 2.0, targetBuildW / Math.max(0.35, aspect));
+      return viewH * 0.5;
+    }
+
+    if (isCompactLandscape) {
+      const viewH = Math.min(rows + 2.4, 15.0);
+      return viewH * 0.5;
+    }
+
+    const viewH = Math.max(rows + 3.6, (cols + 2.4) / Math.max(0.5, aspect));
+    return viewH * 0.5;
   }
 
   private updateCameraFrustum(): void {
-    const rect = this.canvas.getBoundingClientRect();
-    const width = Math.max(1, rect.width || this.canvas.clientWidth || 1280);
-    const height = Math.max(1, rect.height || this.canvas.clientHeight || 720);
-    const aspect = width / height;
-
-    const baseHalfH = this.getBaseViewHeight() * 0.5;
-    const cols = this.currentLevel?.cols ?? 32;
-    const fitHalfH = Math.max(baseHalfH, (cols * 0.54) / Math.max(0.5, aspect));
-    const halfH = fitHalfH / this.curZoom;
+    const { aspect } = this.getViewportMetrics();
+    const halfH = this.curBaseHalfH / this.curZoom;
     const halfW = halfH * aspect;
 
     this.camera.left = -halfW;
@@ -1502,8 +1624,16 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.curCamX += (this.targetCamX - this.curCamX) * damp;
     this.curCamY += (this.targetCamY - this.curCamY) * damp;
 
+    let frustumDirty = false;
+    if (Math.abs(this.targetBaseHalfH - this.curBaseHalfH) > 0.0004) {
+      this.curBaseHalfH += (this.targetBaseHalfH - this.curBaseHalfH) * zoomDamp;
+      frustumDirty = true;
+    }
     if (Math.abs(this.targetZoom - this.curZoom) > 0.0004) {
       this.curZoom += (this.targetZoom - this.curZoom) * zoomDamp;
+      frustumDirty = true;
+    }
+    if (frustumDirty) {
       this.updateCameraFrustum();
     }
 

@@ -9,7 +9,7 @@ A browser-based **2.5D voxel diorama platformer and super game builder** featuri
 ## Highlights
 
 - **5-Stage Playable Campaign (`/play`)**: Play straight through *Citadel Ascent*, *Magma Gauntlet*, *Glacier Gem Run*, *Emerald Ruins*, and *Clockwork Citadel* (featuring rails, ON/OFF contraptions, wired gates, power-ups, and a promoted Boss encounter) with stage progression, score carryover, instant restart (`R`), and touch controls.
-- **2.5D Diorama Level Studio (`/`)**: Sculpt across 3 depth layers (`BG` / `PLAY` / `FG`) with 4-bit cardinal auto-tiling, baked per-vertex ambient occlusion, brush/rect/line/fill/eyedropper/select/wire tools, radial wheel (`Q`), command palette (`⌘K` / `Ctrl+K`), transactional undo/redo, jump-arc ruler (`J`), last-run ghost trail (`T`), and reachability-verified Magic Shuffle stage generation.
+- **2.5D Diorama Level Studio (`/`)**: Sculpt across 3 depth layers (`BG` / `PLAY` / `FG`) with 4-bit cardinal auto-tiling, baked per-vertex ambient occlusion, a floating Tool Rail (collapsing to a Tool FAB on mobile/compact screens), a unified View & Studio popover (camera tilt, overlays, 8×8 Voxel Painter, audio, command palette), radial wheel (`Q`), transactional undo/redo, jump-arc ruler (`J`), last-run ghost trail (`T`), and reachability-verified Magic Shuffle stage generation.
 - **Super Toybox Gizmos & Power-Ups**: ON/OFF switches, Red/Blue phase blocks, razor spikes, reversible conveyor belts, auto-connecting rail tracks (any placed entity rides the rail), pressure plates, checkpoints with 1-time revive, golden keys & sealed key gates, Air Boots (double jump), and Energy Shield (1-hit absorb).
 - **Spatial 3D Wiring, `WHEN → DO` Inspector & Boss Configurator**: Press `W` to draw glowing 3D Bezier wires between sensors (plates/switches) and actuators (gates/phase blocks) with live play-mode antlines. Press `V` to select any placed actor to customize HP, speed, color, defeat drops, `WHEN → DO` behavior rule cards, 1-click behavior presets, or **Promote to Boss** (1.42× scale, golden crown, boss health bar, and `<50%` HP enrage).
 - **In-App `8×8×8` Voxel Painter**: Customize the hero or any enemy archetype slice-by-slice with X-mirror symmetry and a live rotating 2.5D preview—custom voxel models render directly in the diorama and travel inside `#v1=...` share links.
@@ -28,11 +28,11 @@ A browser-based **2.5D voxel diorama platformer and super game builder** featuri
 | **Play** | Restart Stage | `R` |
 | **Studio** | Toggle Edit ↔ Play | `Tab` (`Shift+Tab` plays from hovered cell) |
 | **Studio** | Paint / Quick Erase | `Left-Drag` / `Right-Drag` |
-| **Studio** | Pan / Tilt / Zoom | `Space + Drag` / `Alt + Right-Drag` / `Wheel` |
-| **Studio** | Sculpt Tools | `B` Brush · `E` Erase · `U` Rect · `L` Line · `G` Fill · `I` Eyedropper |
+| **Studio** | Pan / Tilt / Zoom | `Space + Drag` / `Alt + Right-Drag` / `Wheel` (mobile: two-finger pan & pinch-to-zoom) |
+| **Studio** | Sculpt Tools (Tool Rail / Mobile FAB) | `B` Brush · `E` Erase · `U` Rect · `L` Line · `G` Fill · `I` Eyedropper |
 | **Studio** | Inspect & Wire Tools | `V` Select / Inspect Actor · `W` Wire Sensor → Actuator (Right-click removes wire) |
 | **Studio** | Radial Wheel / Palette | Hold `Q` / `Cmd+K` (`Ctrl+K`) |
-| **Studio** | Layers / Overlays | `[` `]` Layers · `T` Ghost Trail · `J` Jump Ruler · `M` Mute |
+| **Studio** | Layers / Overlays | `[` `]` Layers · `T` Ghost Trail · `J` Jump Ruler · `M` Mute (or View & Studio menu) |
 
 ## Local Development
 

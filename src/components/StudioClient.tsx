@@ -9,6 +9,7 @@ import PlayHud from "@/components/PlayHud";
 import ProjectsDrawer from "@/components/ProjectsDrawer";
 import RadialWheel from "@/components/RadialWheel";
 import ShareModal from "@/components/ShareModal";
+import ToolRail from "@/components/ToolRail";
 import TopHud from "@/components/TopHud";
 import VoxelPainterModal from "@/components/VoxelPainterModal";
 import { decodeLevelFromHash } from "@/engine/codec";
@@ -97,6 +98,7 @@ export default function StudioClient() {
         <ViewportCanvas />
         <div className="hud-layer">
           <TopHud />
+          <ToolRail />
           <EntityInspector />
           <CreatorDock />
           <PlayHud onTouchInput={handleTouchInput} />

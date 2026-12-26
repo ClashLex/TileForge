@@ -65,6 +65,7 @@ export interface ITileForgeEngine {
   orbitBy(dx: number, dy: number): void;
   panBy(dx: number, dy: number): void;
   zoomAt(clientX: number, clientY: number, deltaY: number): void;
+  zoomByFactor(clientX: number, clientY: number, factor: number): void;
   captureThumbnailBlob(): Promise<Blob | null>;
   triggerPlacementPop(
     layer: LayerId,

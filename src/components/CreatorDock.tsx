@@ -1,18 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import {
-  Cable,
-  Eraser,
-  MousePointer2,
-  Paintbrush,
-  PaintBucket,
-  Pipette,
-  Slash,
-  Square,
-} from "lucide-react";
 import { ENTITY_CATALOG, TILE_CATALOG } from "@/engine/catalog";
-import type { EditorTool, EntityArchetype, TileType } from "@/engine/types";
+import type { EntityArchetype, TileType } from "@/engine/types";
 import { useEditorStore } from "@/store/editorStore";
 
 export function TileVoxelIcon({
@@ -433,23 +423,6 @@ export function EntityVoxelIcon({
   }
 }
 
-const TOOL_BUTTONS: {
-  id: EditorTool;
-  domId: string;
-  label: string;
-  shortcut: string;
-  Icon: React.ComponentType<{ size?: number }>;
-}[] = [
-  { id: "brush", domId: "tool-brush-btn", label: "Brush", shortcut: "B", Icon: Paintbrush },
-  { id: "eraser", domId: "tool-eraser-btn", label: "Eraser", shortcut: "E", Icon: Eraser },
-  { id: "rect", domId: "tool-rect-btn", label: "Rect", shortcut: "R", Icon: Square },
-  { id: "line", domId: "tool-line-btn", label: "Line", shortcut: "L", Icon: Slash },
-  { id: "fill", domId: "tool-fill-btn", label: "Fill", shortcut: "G", Icon: PaintBucket },
-  { id: "eyedropper", domId: "tool-eyedropper-btn", label: "Pick", shortcut: "I", Icon: Pipette },
-  { id: "select", domId: "tool-select-btn", label: "Select / Inspect", shortcut: "V", Icon: MousePointer2 },
-  { id: "wire", domId: "tool-wire-btn", label: "Wire Contraptions", shortcut: "W", Icon: Cable },
-];
-
 const BLOCK_ITEMS = TILE_CATALOG.filter((item) => item.category !== "gizmos");
 const GIZMO_ITEMS = TILE_CATALOG.filter((item) => item.category === "gizmos");
 
@@ -459,11 +432,8 @@ export default function CreatorDock() {
   const activeTool = useEditorStore((s) => s.activeTool);
   const activeTile = useEditorStore((s) => s.activeTile);
   const activeEntity = useEditorStore((s) => s.activeEntity);
-  const brushSize = useEditorStore((s) => s.brushSize);
   const hoverCell = useEditorStore((s) => s.hoverCell);
   const wireDraftFrom = useEditorStore((s) => s.wireDraftFrom);
-  const setActiveTool = useEditorStore((s) => s.setActiveTool);
-  const setBrushSize = useEditorStore((s) => s.setBrushSize);
   const selectTile = useEditorStore((s) => s.selectTile);
   const selectEntity = useEditorStore((s) => s.selectEntity);
 
@@ -491,194 +461,126 @@ export default function CreatorDock() {
 
   if (mode === "play") return null;
 
-  const toolLabel =
-    activeTool === "entity"
-      ? "Entity"
-      : TOOL_BUTTONS.find((t) => t.id === activeTool)?.label ?? "Brush";
-  const currentTileItem = TILE_CATALOG.find((t) => t.id === activeTile);
-  const currentEntityItem = ENTITY_CATALOG.find((e) => e.archetype === activeEntity);
-  const activeSelectionLabel =
-    activeTool === "entity"
-      ? currentEntityItem?.label ?? activeEntity
-      : activeTool === "eraser"
-      ? "Erase"
-      : currentTileItem?.label ?? activeTile;
-
   const activeTileItems = tab === "gizmos" ? GIZMO_ITEMS : BLOCK_ITEMS;
 
   return (
-    <div className="dock-wrap">
-      <div className="dock-readout">
+    <>
+      <div className="dock-wrap">
         {activeTool === "wire" ? (
-          <>
-            <strong>Wire Mode</strong> ·{" "}
+          <div className="dock-context-chip" role="status">
+            <strong>Wire</strong> ·{" "}
             {wireDraftFrom
-              ? `From (${wireDraftFrom.x}, ${wireDraftFrom.y}) → Click target (Gate/Phase)`
-              : "Click sensor (Plate/Switch) then target (Gate/Phase)"}{" "}
-            · Right-click to clear wire
-          </>
+              ? `From (${wireDraftFrom.x}, ${wireDraftFrom.y}) → Click target`
+              : "Click sensor → target"}{" "}
+            · Right-click clears
+          </div>
         ) : activeTool === "select" ? (
-          <>
-            <strong>Select Mode</strong> · Click any actor to edit rules &amp; boss settings
-          </>
-        ) : (
-          <>
-            <strong>{toolLabel}</strong> · {activeSelectionLabel} ·{" "}
-            <strong>{activeLayer.toUpperCase()}</strong> ·{" "}
-            {hoverCell ? `cell ${hoverCell.x}, ${hoverCell.y}` : "L-Drag Paint"} ·{" "}
-            R-Drag Erase · Space Pan · Hold Q Wheel · Tab Play
-          </>
-        )}
-      </div>
+          <div className="dock-context-chip" role="status">
+            <strong>Select</strong> · Click any actor to inspect rules &amp; boss
+          </div>
+        ) : null}
 
-      <div className="creator-dock float-bar" role="toolbar" aria-label="Creator dock">
-        <div className="dock-tools-row">
-          {TOOL_BUTTONS.map(({ id, domId, label, shortcut, Icon }) => (
+        <div className="creator-dock float-bar" role="toolbar" aria-label="Creator dock">
+          <div className="seg-group dock-tabs" role="tablist" aria-label="Palette category">
             <button
-              key={id}
-              id={domId}
+              id="cat-blocks-btn"
               type="button"
-              className={`tool-icon-btn${activeTool === id ? " active" : ""}`}
-              title={`${label} (${shortcut})`}
-              aria-label={label}
-              aria-pressed={activeTool === id}
-              onClick={() => {
-                setActiveTool(id);
-                if (
-                  id !== "entity" &&
-                  id !== "eraser" &&
-                  id !== "eyedropper" &&
-                  id !== "select" &&
-                  id !== "wire" &&
-                  tab === "entities"
-                ) {
-                  setTab("blocks");
-                }
-              }}
+              role="tab"
+              className={`seg-btn${tab === "blocks" ? " active" : ""}`}
+              aria-selected={tab === "blocks"}
+              onClick={() => setTab("blocks")}
             >
-              <Icon size={16} />
-            </button>
-          ))}
-
-          <div className="seg-group" aria-label="Brush size">
-            <button
-              id="brush-1-btn"
-              type="button"
-              className={`seg-btn${brushSize === 1 ? " active" : ""}`}
-              title="1x1 brush size"
-              aria-pressed={brushSize === 1}
-              onClick={() => setBrushSize(1)}
-            >
-              1x
+              Blocks
             </button>
             <button
-              id="brush-2-btn"
+              id="cat-gizmos-btn"
               type="button"
-              className={`seg-btn${brushSize === 2 ? " active" : ""}`}
-              title="2x2 brush size"
-              aria-pressed={brushSize === 2}
-              onClick={() => setBrushSize(2)}
+              role="tab"
+              className={`seg-btn${tab === "gizmos" ? " active" : ""}`}
+              aria-selected={tab === "gizmos"}
+              onClick={() => setTab("gizmos")}
             >
-              2x
+              Gizmos
+            </button>
+            <button
+              id="cat-entities-btn"
+              type="button"
+              role="tab"
+              className={`seg-btn${tab === "entities" ? " active" : ""}`}
+              aria-selected={tab === "entities"}
+              onClick={() => setTab("entities")}
+            >
+              Entities
             </button>
           </div>
-        </div>
 
-        <div className="divider-v" />
+          <div className="divider-v dock-cat-divider" />
 
-        <div className="seg-group" role="tablist" aria-label="Palette category">
-          <button
-            id="cat-blocks-btn"
-            type="button"
-            role="tab"
-            className={`seg-btn${tab === "blocks" ? " active" : ""}`}
-            aria-selected={tab === "blocks"}
-            onClick={() => setTab("blocks")}
+          <div
+            className="palette-row"
+            role="group"
+            aria-label={
+              tab === "blocks" ? "Blocks" : tab === "gizmos" ? "Gizmos" : "Entities"
+            }
           >
-            Blocks
-          </button>
-          <button
-            id="cat-gizmos-btn"
-            type="button"
-            role="tab"
-            className={`seg-btn${tab === "gizmos" ? " active" : ""}`}
-            aria-selected={tab === "gizmos"}
-            onClick={() => setTab("gizmos")}
-          >
-            Gizmos
-          </button>
-          <button
-            id="cat-entities-btn"
-            type="button"
-            role="tab"
-            className={`seg-btn${tab === "entities" ? " active" : ""}`}
-            aria-selected={tab === "entities"}
-            onClick={() => setTab("entities")}
-          >
-            Entities
-          </button>
-        </div>
-
-        <div className="divider-v" />
-
-        <div
-          className="palette-row"
-          role="group"
-          aria-label={
-            tab === "blocks" ? "Blocks" : tab === "gizmos" ? "Gizmos" : "Entities"
-          }
-        >
-          {tab !== "entities"
-            ? activeTileItems.map((item) => {
-                const isSelected =
-                  activeTool !== "entity" &&
-                  activeTool !== "select" &&
-                  activeTool !== "wire" &&
-                  (item.id === "empty"
-                    ? activeTool === "eraser" || activeTile === "empty"
-                    : activeTool !== "eraser" && activeTile === item.id);
-                return (
-                  <button
-                    key={item.id}
-                    id={`tile-slot-${item.id}`}
-                    type="button"
-                    className={`slot-btn${isSelected ? " active" : ""}`}
-                    title={`${item.label}${item.key ? ` (${item.key})` : ""} — ${item.description}`}
-                    aria-label={item.label}
-                    aria-pressed={isSelected}
-                    onClick={() => selectTile(item.id)}
-                  >
-                    {item.key ? <span className="slot-key">{item.key}</span> : null}
-                    <TileVoxelIcon id={item.id} size={22} />
-                    <span className="slot-label">{item.shortLabel}</span>
-                  </button>
-                );
-              })
-            : ENTITY_CATALOG.map((ent) => {
-                const isSelected =
-                  activeTool === "entity" && activeEntity === ent.archetype;
-                return (
-                  <button
-                    key={ent.archetype}
-                    id={`entity-slot-${ent.archetype}`}
-                    type="button"
-                    className={`slot-btn${isSelected ? " active" : ""}`}
-                    title={`${ent.label} — ${ent.description}`}
-                    aria-label={ent.label}
-                    aria-pressed={isSelected}
-                    onClick={() => selectEntity(ent.archetype)}
-                  >
-                    <EntityVoxelIcon
-                      archetype={ent.archetype}
-                      color={ent.color}
-                      size={22}
-                    />
-                    <span className="slot-label">{ent.label}</span>
-                  </button>
-                );
-              })}
+            {tab !== "entities"
+              ? activeTileItems.map((item) => {
+                  const isSelected =
+                    activeTool !== "entity" &&
+                    activeTool !== "select" &&
+                    activeTool !== "wire" &&
+                    (item.id === "empty"
+                      ? activeTool === "eraser" || activeTile === "empty"
+                      : activeTool !== "eraser" && activeTile === item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      id={`tile-slot-${item.id}`}
+                      type="button"
+                      className={`slot-btn${isSelected ? " active" : ""}`}
+                      title={`${item.label}${item.key ? ` (${item.key})` : ""} — ${item.description}`}
+                      aria-label={item.label}
+                      aria-pressed={isSelected}
+                      onClick={() => selectTile(item.id)}
+                    >
+                      {item.key ? <span className="slot-key">{item.key}</span> : null}
+                      <TileVoxelIcon id={item.id} size={22} />
+                      <span className="slot-label">{item.shortLabel}</span>
+                    </button>
+                  );
+                })
+              : ENTITY_CATALOG.map((ent) => {
+                  const isSelected =
+                    activeTool === "entity" && activeEntity === ent.archetype;
+                  return (
+                    <button
+                      key={ent.archetype}
+                      id={`entity-slot-${ent.archetype}`}
+                      type="button"
+                      className={`slot-btn${isSelected ? " active" : ""}`}
+                      title={`${ent.label} — ${ent.description}`}
+                      aria-label={ent.label}
+                      aria-pressed={isSelected}
+                      onClick={() => selectEntity(ent.archetype)}
+                    >
+                      <EntityVoxelIcon
+                        archetype={ent.archetype}
+                        color={ent.color}
+                        size={22}
+                      />
+                      <span className="slot-label">{ent.label}</span>
+                    </button>
+                  );
+                })}
+          </div>
         </div>
       </div>
-    </div>
+
+      {hoverCell ? (
+        <div className="coord-micro-chip" aria-hidden="true">
+          {hoverCell.x}, {hoverCell.y} · {activeLayer.toUpperCase()}
+        </div>
+      ) : null}
+    </>
   );
 }

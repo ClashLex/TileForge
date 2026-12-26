@@ -1,12 +1,14 @@
 import { create } from "zustand";
 import {
   BIOMES,
+  STAGE_SIZE_PRESETS,
   STARTER_WORLDS,
   cloneLevelDoc,
   codeToTileType,
   createEntity,
   createFlatFloorLevel,
   getEntitySpec,
+  resizeLevelDoc,
   tileTypeToCode,
 } from "@/engine/catalog";
 import { computeLevelFingerprint } from "@/engine/codec";
@@ -20,7 +22,9 @@ import {
   type GridPoint,
   type LayerId,
   type LevelDocV1,
+  type PackedGhostFrame,
   type PlayHudSnapshot,
+  type StageSizePresetId,
   type TileType,
   type TiltPreset,
   type VoxelSpriteTarget,
@@ -85,6 +89,14 @@ function makeInitialPlayHud(level: LevelDocV1): PlayHudSnapshot {
 
 function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
+}
+
+export function formatClearTime(sec: number): string {
+  const totalTenths = Math.round(Math.max(0, sec) * 10);
+  const mins = Math.floor(totalTenths / 600);
+  const secs = Math.floor((totalTenths % 600) / 10);
+  const tenths = totalTenths % 10;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
 }
 
 // Imperative runtime handles kept outside Zustand reactive state.
@@ -253,6 +265,7 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
     showGrid: true,
     showGhostTrail: true,
     showJumpRuler: false,
+    playGhostVisible: true,
     muted: false,
 
     hoverCell: null,
@@ -644,6 +657,10 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
 
     toggleJumpRuler() {
       set((s) => ({ showJumpRuler: !s.showJumpRuler }));
+    },
+
+    togglePlayGhostVisible() {
+      set((s) => ({ playGhostVisible: !s.playGhostVisible }));
     },
 
     toggleMute() {
@@ -1068,6 +1085,50 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
       replaceLevelWithUndo("Reset Stage", doc, "Reset to flat floor");
     },
 
+    resizeStage(cols, rows) {
+      const state = get();
+      if (state.level.cols === cols && state.level.rows === rows) return;
+      const resized = resizeLevelDoc(state.level, cols, rows);
+      replaceLevelWithUndo(
+        `Resize ${resized.cols}×${resized.rows}`,
+        resized,
+        `Resized stage to ${resized.cols}×${resized.rows}`
+      );
+    },
+
+    recordCreatorClear(clearTimeSec, ghostFrames) {
+      const state = get();
+      const fp = computeLevelFingerprint(state.level);
+      const stamped = cloneLevelDoc(state.level);
+      const cleanTime = Number(Math.max(0.01, clearTimeSec).toFixed(2));
+      const cleanGhost = ghostFrames.slice(0, 160).map((g) => ({ ...g }));
+      stamped.clearCheck = {
+        fingerprint: fp,
+        clearTimeSec: cleanTime,
+        clearedAt: Date.now(),
+      };
+      stamped.creatorGhost = cleanGhost;
+      stamped.updatedAt = Date.now();
+      lastSavedFingerprint = fp;
+      set({ level: stamped, dirty: false });
+      void storage.saveProject(stamped).then(() => get().refreshProjects());
+      void storage.saveStageRecordIfBetter(
+        fp,
+        cleanTime,
+        state.playHud.score,
+        "gold",
+        cleanGhost
+      );
+      get().pushToast(`Clear-Checked! ${formatClearTime(cleanTime)}`);
+    },
+
+    captureThumbnail() {
+      if (!engineCallbacks.onRequestThumbnail) {
+        return Promise.resolve(null);
+      }
+      return engineCallbacks.onRequestThumbnail().catch(() => null);
+    },
+
     undo() {
       const state = get();
       if (history.isStrokeActive()) {
@@ -1209,14 +1270,17 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
       set({ projects });
     },
 
-    async createNewProject() {
+    async createNewProject(sizePreset = "standard") {
+      const preset =
+        STAGE_SIZE_PRESETS.find((p) => p.id === sizePreset) ??
+        STAGE_SIZE_PRESETS[0];
       const id = `world_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const doc = createFlatFloorLevel("citadel", id);
+      const doc = createFlatFloorLevel("citadel", id, preset.cols, preset.rows);
       await storage.saveProject(doc);
       get().loadLevel(doc, id, false);
       await get().refreshProjects();
       set({ projectsDrawerOpen: false });
-      get().pushToast("Created new project");
+      get().pushToast(`Created ${preset.label} stage`);
     },
 
     async openProject(id) {

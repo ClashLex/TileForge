@@ -289,6 +289,8 @@ function pushGhostSample(sim: SimWorld, state: GhostState): void {
     vx: p.vx,
     vy: p.vy,
     state,
+    t: Number(sim.elapsedSec.toFixed(3)),
+    facing: p.facing,
   });
   if (sim.ghostTrail.length > MAX_GHOST_SAMPLES) {
     sim.ghostTrail.shift();
@@ -1844,6 +1846,7 @@ export function stepSim(
   if (wonByPortal || wonByCoins || wonByCombat) {
     sim.ended = true;
     sim.won = true;
+    pushGhostSample(sim, nextGhostState(p));
     events.push({
       type: "victory",
       x: p.x + p.w * 0.5,

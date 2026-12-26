@@ -5,6 +5,7 @@ import type {
   GridPoint,
   LayerId,
   LevelDocV1,
+  PackedGhostFrame,
   PlayerConfig,
   SimEvent,
   SimWorld,
@@ -43,6 +44,8 @@ export interface ITileForgeEngine {
   setTiltPreset(preset: TiltPreset): void;
   setOverlayFlags(opts: OverlayFlags): void;
   setGhostTrail(samples: GhostSample[]): void;
+  setPlayGhost(frames: PackedGhostFrame[] | null): void;
+  setPlayGhostVisible(visible: boolean): void;
   setHoverPreview(
     cell: GridPoint | null,
     tile: TileType | null,

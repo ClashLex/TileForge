@@ -16,6 +16,12 @@ import {
 } from "@/engine/audio";
 import { codeToTileType, TILE_CATALOG, tileTypeToCode } from "@/engine/catalog";
 import {
+  computeLevelFingerprint,
+  isClearCheckValid,
+  packGhostFrames,
+} from "@/engine/codec";
+import { GamepadPoller } from "@/engine/gamepad";
+import {
   boundedFloodFill,
   bresenhamLine,
   rectCells,
@@ -35,6 +41,7 @@ import {
   type TileType,
 } from "@/engine/types";
 import { useEditorStore } from "@/store/editorStore";
+import { getStageRecord } from "@/store/storage";
 
 const TILE_COLOR_INT: Record<TileType, number> = (() => {
   const map = {} as Record<TileType, number>;
@@ -113,7 +120,10 @@ export default function ViewportCanvas() {
     engine.resize();
 
     // Imperative bridge refs (zero React re-renders during 60-120fps loop)
+    const gamepad = new GamepadPoller();
     let sim: SimWorld | null = null;
+    let clearRecorded = false;
+    let ghostSessionToken = 0;
     let accumulator = 0;
     let lastTs = 0;
     let hudEmitAccum = 0;
@@ -207,6 +217,8 @@ export default function ViewportCanvas() {
 
     const startSimSession = () => {
       const st = useEditorStore.getState();
+      clearRecorded = false;
+      const token = ++ghostSessionToken;
       sim = createSimWorld(st.level, st.testPin);
       accumulator = 0;
       hudEmitAccum = 0;
@@ -215,6 +227,16 @@ export default function ViewportCanvas() {
       dashQueued = false;
       shootQueued = false;
       engine.setHoverPreview(null, null);
+      engine.setPlayGhost(
+        isClearCheckValid(st.level) ? st.level.creatorGhost ?? null : null
+      );
+      engine.setPlayGhostVisible(st.playGhostVisible);
+      void getStageRecord(computeLevelFingerprint(st.level)).then((rec) => {
+        if (token !== ghostSessionToken || !sim) return;
+        if (rec?.ghost && rec.ghost.length >= 2) {
+          engine.setPlayGhost(rec.ghost);
+        }
+      });
       engine.enterPlayMode(sim, st.level);
       const snap = getPlayHudSnapshot(sim);
       isInternalHudPush = true;
@@ -225,6 +247,8 @@ export default function ViewportCanvas() {
 
     const stopSimSession = () => {
       const st = useEditorStore.getState();
+      ghostSessionToken++;
+      engine.setPlayGhost(null);
       const keepCam = sim
         ? {
             x: sim.player.x + sim.player.w * 0.5,
@@ -352,6 +376,9 @@ export default function ViewportCanvas() {
       }
       if (st.lastGhostTrail !== prev.lastGhostTrail) {
         engine.setGhostTrail(st.lastGhostTrail);
+      }
+      if (st.playGhostVisible !== prev.playGhostVisible) {
+        engine.setPlayGhostVisible(st.playGhostVisible);
       }
       if (st.testPin !== prev.testPin) {
         engine.setTestPin(st.testPin);
@@ -1068,6 +1095,7 @@ export default function ViewportCanvas() {
 
     const onBlur = () => {
       heldKeys.clear();
+      gamepad.reset();
       spaceHeld = false;
       radialKeyHeld = false;
       activePointers.clear();
@@ -1103,19 +1131,32 @@ export default function ViewportCanvas() {
       lastTs = ts;
 
       if (sim) {
+        const gp = gamepad.poll();
+        if (gp.restartPressed) {
+          useEditorStore.getState().restartPlay();
+          return;
+        }
+        if (gp.jumpPressed || gp.dashPressed || gp.shootPressed) {
+          ensureBgm();
+        }
+        if (gp.jumpPressed) jumpQueued = true;
+        if (gp.dashPressed) dashQueued = true;
+        if (gp.shootPressed) shootQueued = true;
+
         accumulator += rawDt;
         const frameEvents = [];
 
         while (accumulator >= FIXED_DT) {
           const input: SimInput = {
-            left: heldKeys.has("KeyA") || heldKeys.has("ArrowLeft"),
-            right: heldKeys.has("KeyD") || heldKeys.has("ArrowRight"),
-            up: heldKeys.has("KeyW") || heldKeys.has("ArrowUp"),
-            down: heldKeys.has("KeyS") || heldKeys.has("ArrowDown"),
+            left: heldKeys.has("KeyA") || heldKeys.has("ArrowLeft") || gp.left,
+            right: heldKeys.has("KeyD") || heldKeys.has("ArrowRight") || gp.right,
+            up: heldKeys.has("KeyW") || heldKeys.has("ArrowUp") || gp.up,
+            down: heldKeys.has("KeyS") || heldKeys.has("ArrowDown") || gp.down,
             jumpHeld:
               heldKeys.has("Space") ||
               heldKeys.has("KeyW") ||
-              heldKeys.has("ArrowUp"),
+              heldKeys.has("ArrowUp") ||
+              gp.jumpHeld,
             jumpPressed: jumpQueued,
             dashPressed: dashQueued,
             shootPressed: shootQueued,
@@ -1131,6 +1172,14 @@ export default function ViewportCanvas() {
             playSimEvent(ev);
           }
           accumulator -= FIXED_DT;
+        }
+
+        if (sim.ended && sim.won && !clearRecorded) {
+          clearRecorded = true;
+          if (!sim.usingTestPin) {
+            const packed = packGhostFrames(sim.ghostTrail, 160);
+            useEditorStore.getState().recordCreatorClear(sim.elapsedSec, packed);
+          }
         }
 
         const alpha = Math.max(0, Math.min(1, accumulator / FIXED_DT));

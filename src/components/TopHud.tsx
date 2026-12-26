@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   Crosshair,
@@ -16,15 +16,23 @@ import {
   Ruler,
   Search,
   Share2,
+  ShieldAlert,
+  ShieldCheck,
   Shuffle,
   SlidersHorizontal,
   Undo2,
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { BIOME_LIST, BIOMES, STARTER_WORLDS } from "@/engine/catalog";
+import {
+  BIOME_LIST,
+  BIOMES,
+  STAGE_SIZE_PRESETS,
+  STARTER_WORLDS,
+} from "@/engine/catalog";
+import { isClearCheckValid } from "@/engine/codec";
 import type { LayerId, TiltPreset, WinCondition } from "@/engine/types";
-import { useEditorStore } from "@/store/editorStore";
+import { formatClearTime, useEditorStore } from "@/store/editorStore";
 
 const WIN_GOALS: { id: WinCondition; label: string; sub: string }[] = [
   { id: "portal", label: "Reach Portal", sub: "Finish gate" },
@@ -49,6 +57,9 @@ export default function TopHud() {
   const title = useEditorStore((s) => s.level.title);
   const biome = useEditorStore((s) => s.level.biome);
   const winCondition = useEditorStore((s) => s.level.winCondition);
+  const cols = useEditorStore((s) => s.level.cols);
+  const rows = useEditorStore((s) => s.level.rows);
+  const popoverLevel = useEditorStore((s) => (s.worldPopoverOpen ? s.level : null));
   const activeLayer = useEditorStore((s) => s.activeLayer);
   const tiltPreset = useEditorStore((s) => s.tiltPreset);
   const showGrid = useEditorStore((s) => s.showGrid);
@@ -86,6 +97,7 @@ export default function TopHud() {
   const loadStarter = useEditorStore((s) => s.loadStarter);
   const shuffleStage = useEditorStore((s) => s.shuffleStage);
   const resetFlatFloor = useEditorStore((s) => s.resetFlatFloor);
+  const resizeStage = useEditorStore((s) => s.resizeStage);
 
   const [studioPopoverOpen, setStudioPopoverOpen] = useState(false);
 
@@ -149,6 +161,11 @@ export default function TopHud() {
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [studioPopoverOpen]);
+
+  const clearValid = useMemo(
+    () => (popoverLevel ? isClearCheckValid(popoverLevel) : false),
+    [popoverLevel]
+  );
 
   if (mode === "play") return null;
 
@@ -489,6 +506,79 @@ export default function TopHud() {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div>
+            <div className="section-label">Stage Size</div>
+            <div
+              className="seg-group studio-tilt-seg"
+              role="group"
+              aria-label="Stage size"
+            >
+              {STAGE_SIZE_PRESETS.map((preset) => {
+                const isActive = cols === preset.cols && rows === preset.rows;
+                return (
+                  <button
+                    key={preset.id}
+                    id={`size-${preset.id}-btn`}
+                    type="button"
+                    className={`seg-btn${isActive ? " active" : ""}`}
+                    aria-pressed={isActive}
+                    title={preset.label}
+                    onClick={() => {
+                      resizeStage(preset.cols, preset.rows);
+                      setWorldPopoverOpen(false);
+                    }}
+                  >
+                    {preset.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div
+            className={`clear-status-card ${clearValid ? "verified" : "unverified"}`}
+            style={{ padding: "8px 10px", flexWrap: "wrap", gap: 8 }}
+          >
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                minWidth: 0,
+                fontSize: 11,
+                fontWeight: 600,
+              }}
+            >
+              {clearValid && popoverLevel?.clearCheck ? (
+                <>
+                  <ShieldCheck size={14} style={{ flex: "none" }} />
+                  <span>
+                    Clear-Checked · {formatClearTime(popoverLevel.clearCheck.clearTimeSec)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <ShieldAlert size={14} style={{ flex: "none" }} />
+                  <span>Not clear-checked</span>
+                </>
+              )}
+            </span>
+            {!clearValid ? (
+              <button
+                id="world-verify-btn"
+                type="button"
+                className="hud-btn amber"
+                style={{ height: 26, padding: "0 8px", fontSize: 11, flex: "none" }}
+                onClick={() => {
+                  setWorldPopoverOpen(false);
+                  startPlay(null);
+                }}
+              >
+                Play to Clear-Check
+              </button>
+            ) : null}
           </div>
 
           <div style={{ borderTop: "1px solid var(--border)", paddingTop: 10 }}>

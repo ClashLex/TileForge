@@ -10,10 +10,33 @@ import {
   type EntityPlacement,
   type LevelDocV1,
   type PlayerConfig,
+  type StageSizePresetId,
   type TileCatalogItem,
   type TileCodeValue,
   type TileType,
 } from "@/engine/types";
+
+export interface StageSizePreset {
+  id: StageSizePresetId;
+  label: string;
+  shortLabel: string;
+  cols: number;
+  rows: number;
+}
+
+export const STAGE_SIZE_PRESETS: readonly StageSizePreset[] = [
+  { id: "standard", label: "Standard (32×18)", shortLabel: "32×18", cols: 32, rows: 18 },
+  { id: "wide", label: "Wide Run (48×18)", shortLabel: "48×18", cols: 48, rows: 18 },
+  { id: "tower", label: "Sky Tower (24×28)", shortLabel: "24×28", cols: 24, rows: 28 },
+];
+
+export const STARTER_PAR_TIMES: Record<string, number> = {
+  starter_citadel_ascent: 18,
+  starter_magma_gauntlet: 22,
+  starter_glacier_gem_run: 25,
+  starter_emerald_ruins: 26,
+  starter_clockwork_citadel: 32,
+};
 
 export const DEFAULT_PLAYER_CONFIG: PlayerConfig = {
   speed: 7.4,
@@ -1299,18 +1322,24 @@ export function cloneLevelDoc(doc: LevelDocV1): LevelDocV1 {
         }))
       : [],
     customSprites: clonedSprites,
+    ...(doc.clearCheck ? { clearCheck: { ...doc.clearCheck } } : {}),
+    ...(doc.creatorGhost
+      ? { creatorGhost: doc.creatorGhost.map((g) => ({ ...g })) }
+      : {}),
   };
 }
 
 export function createFlatFloorLevel(
   biome: BiomeId = "citadel",
-  id = `world_${Date.now()}`
+  id = `world_${Date.now()}`,
+  cols: number = DEFAULT_COLS,
+  rows: number = DEFAULT_ROWS
 ): LevelDocV1 {
-  const cols = DEFAULT_COLS;
-  const rows = DEFAULT_ROWS;
-  const bg = createEmptyLayer(cols, rows);
-  const play = createEmptyLayer(cols, rows);
-  const fg = createEmptyLayer(cols, rows);
+  const safeCols = Math.max(16, Math.min(64, Math.round(cols)));
+  const safeRows = Math.max(12, Math.min(40, Math.round(rows)));
+  const bg = createEmptyLayer(safeCols, safeRows);
+  const play = createEmptyLayer(safeCols, safeRows);
+  const fg = createEmptyLayer(safeCols, safeRows);
 
   const floorCode =
     biome === "glacier"
@@ -1318,22 +1347,132 @@ export function createFlatFloorLevel(
       : biome === "ruins"
       ? TileCode.GRASS
       : TileCode.STONE;
-  fillRect(play, cols, rows, 0, rows - 1, cols - 1, rows - 1, floorCode);
-  put(play, cols, rows, 2, rows - 3, TileCode.SPAWN);
-  put(play, cols, rows, cols - 4, rows - 3, TileCode.PORTAL);
+  fillRect(play, safeCols, safeRows, 0, safeRows - 1, safeCols - 1, safeRows - 1, floorCode);
+  put(play, safeCols, safeRows, 2, safeRows - 3, TileCode.SPAWN);
+  put(play, safeCols, safeRows, safeCols - 4, safeRows - 3, TileCode.PORTAL);
 
   return {
     v: 1,
     id,
     title: "Untitled Stage",
     biome,
-    cols,
-    rows,
+    cols: safeCols,
+    rows: safeRows,
     winCondition: "portal",
     seed: Math.floor(Math.random() * 999999) + 1,
     player: { ...DEFAULT_PLAYER_CONFIG },
     layers: { bg, play, fg },
     entities: [],
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Resizes a level document to new dimensions (clamped to cols 16..64, rows 12..40),
+ * anchoring existing rows to the bottom so ground floors stay grounded.
+ * Clears any clear-check stamp and creator ghost because geometry changed.
+ */
+export function resizeLevelDoc(
+  level: LevelDocV1,
+  nextCols: number,
+  nextRows: number
+): LevelDocV1 {
+  const targetCols = Math.max(16, Math.min(64, Math.round(nextCols)));
+  const targetRows = Math.max(12, Math.min(40, Math.round(nextRows)));
+  const rowOffset = targetRows - level.rows;
+
+  const copyLayer = (src: number[]): number[] => {
+    const dst = createEmptyLayer(targetCols, targetRows);
+    const maxCopyCols = Math.min(level.cols, targetCols);
+    for (let srcY = 0; srcY < level.rows; srcY++) {
+      const dstY = srcY + rowOffset;
+      if (dstY < 0 || dstY >= targetRows) continue;
+      for (let x = 0; x < maxCopyCols; x++) {
+        dst[dstY * targetCols + x] = src[srcY * level.cols + x];
+      }
+    }
+    return dst;
+  };
+
+  const bg = copyLayer(level.layers.bg);
+  const play = copyLayer(level.layers.play);
+  const fg = copyLayer(level.layers.fg);
+
+  let hasSpawn = false;
+  for (let i = 0; i < play.length; i++) {
+    if (play[i] === TileCode.SPAWN) {
+      hasSpawn = true;
+      break;
+    }
+  }
+  if (!hasSpawn) {
+    put(play, targetCols, targetRows, 2, Math.max(0, targetRows - 3), TileCode.SPAWN);
+  }
+
+  const entities: EntityPlacement[] = [];
+  for (const ent of level.entities) {
+    const shiftedY = ent.y + rowOffset;
+    if (ent.x >= targetCols || shiftedY + ent.size <= 0 || shiftedY >= targetRows) {
+      continue;
+    }
+    const maxX = Math.max(0, targetCols - ent.size);
+    const maxY = Math.max(0, targetRows - ent.size);
+    entities.push({
+      ...ent,
+      x: Math.max(0, Math.min(maxX, ent.x)),
+      y: Math.max(0, Math.min(maxY, shiftedY)),
+      behaviors: cloneBehaviors(ent.behaviors),
+    });
+  }
+
+  const wires = (level.wires ?? [])
+    .map((w) => ({
+      id: w.id,
+      from: { x: w.from.x, y: w.from.y + rowOffset },
+      to: { x: w.to.x, y: w.to.y + rowOffset },
+      color: w.color,
+    }))
+    .filter(
+      (w) =>
+        w.from.x >= 0 &&
+        w.from.x < targetCols &&
+        w.from.y >= 0 &&
+        w.from.y < targetRows &&
+        w.to.x >= 0 &&
+        w.to.x < targetCols &&
+        w.to.y >= 0 &&
+        w.to.y < targetRows
+    );
+
+  const clonedSprites: LevelDocV1["customSprites"] = level.customSprites
+    ? {}
+    : undefined;
+  if (level.customSprites && clonedSprites) {
+    for (const [k, sp] of Object.entries(level.customSprites)) {
+      if (sp) {
+        clonedSprites[k as keyof typeof clonedSprites] = {
+          size: sp.size,
+          palette: sp.palette.slice(),
+          voxels: sp.voxels.slice(),
+        };
+      }
+    }
+  }
+
+  return {
+    v: 1,
+    id: level.id,
+    title: level.title,
+    biome: level.biome,
+    cols: targetCols,
+    rows: targetRows,
+    winCondition: level.winCondition,
+    seed: level.seed,
+    player: { ...level.player },
+    layers: { bg, play, fg },
+    entities,
+    wires,
+    ...(clonedSprites ? { customSprites: clonedSprites } : {}),
     updatedAt: Date.now(),
   };
 }

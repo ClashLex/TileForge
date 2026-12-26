@@ -7,7 +7,10 @@ import {
   Cable,
   FolderOpen,
   Footprints,
+  Ghost,
   Grid3x3,
+  ImageDown,
+  Maximize2,
   MousePointer2,
   Palette,
   Play,
@@ -41,7 +44,9 @@ export default function CommandPalette() {
   const openVoxelPainter = useEditorStore((s) => s.openVoxelPainter);
   const setActiveTool = useEditorStore((s) => s.setActiveTool);
   const resetFlatFloor = useEditorStore((s) => s.resetFlatFloor);
+  const resizeStage = useEditorStore((s) => s.resizeStage);
   const toggleGhostTrail = useEditorStore((s) => s.toggleGhostTrail);
+  const togglePlayGhostVisible = useEditorStore((s) => s.togglePlayGhostVisible);
   const toggleJumpRuler = useEditorStore((s) => s.toggleJumpRuler);
   const toggleGrid = useEditorStore((s) => s.toggleGrid);
   const toggleMute = useEditorStore((s) => s.toggleMute);
@@ -130,6 +135,17 @@ export default function CommandPalette() {
               </Command.Item>
 
               <Command.Item
+                value="Export PNG Cartridge"
+                keywords={["cartridge", "png", "image", "card", "download", "share"]}
+                onSelect={() => run(() => openShareModal(true))}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+                  <ImageDown size={14} />
+                  Export PNG Cartridge
+                </span>
+              </Command.Item>
+
+              <Command.Item
                 value="Open Library"
                 keywords={["projects", "saved", "worlds", "load"]}
                 onSelect={() => run(() => openProjectsDrawer(true))}
@@ -141,6 +157,28 @@ export default function CommandPalette() {
               </Command.Item>
 
               <Command.Item
+                value="Resize: Wide Run (48×18)"
+                keywords={["resize", "size", "wide", "48", "18", "stage"]}
+                onSelect={() => run(() => resizeStage(48, 18))}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+                  <Maximize2 size={14} />
+                  Resize: Wide Run (48×18)
+                </span>
+              </Command.Item>
+
+              <Command.Item
+                value="Resize: Sky Tower (24×28)"
+                keywords={["resize", "size", "tower", "tall", "vertical", "24", "28", "stage"]}
+                onSelect={() => run(() => resizeStage(24, 28))}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+                  <Maximize2 size={14} />
+                  Resize: Sky Tower (24×28)
+                </span>
+              </Command.Item>
+
+              <Command.Item
                 value="Reset Flat Floor"
                 keywords={["clear", "blank", "empty"]}
                 onSelect={() => run(() => resetFlatFloor())}
@@ -148,6 +186,17 @@ export default function CommandPalette() {
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
                   <RotateCcw size={14} />
                   Reset Flat Floor
+                </span>
+              </Command.Item>
+
+              <Command.Item
+                value="Toggle Ghost Runner"
+                keywords={["ghost", "runner", "replay", "race", "pb", "speedrun"]}
+                onSelect={() => run(() => togglePlayGhostVisible())}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+                  <Ghost size={14} />
+                  Toggle Ghost Runner
                 </span>
               </Command.Item>
 

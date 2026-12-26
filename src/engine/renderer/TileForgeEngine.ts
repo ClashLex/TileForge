@@ -40,6 +40,7 @@ import {
   type GridPoint,
   type LayerId,
   type LevelDocV1,
+  type PackedGhostFrame,
   type PlayerConfig,
   type SimEvent,
   type SimWorld,
@@ -276,6 +277,14 @@ export class TileForgeEngine implements ITileForgeEngine {
   private playerShieldBubble: THREE.Group | null = null;
   private playerSquashY = 1;
   private playerSquashVel = 0;
+
+  // Phase 3 holographic live play ghost runner
+  private playGhostFrames: PackedGhostFrame[] | null = null;
+  private playGhostVisible = true;
+  private ghostRunnerMesh: THREE.Group | null = null;
+  private ghostRunnerRing: THREE.Mesh | null = null;
+  private ghostRunnerMat: THREE.MeshStandardMaterial | null = null;
+  private ghostRingMat: THREE.MeshBasicMaterial | null = null;
 
   // Phase 2 spatial signal wires (visible in both Build and Play modes)
   private readonly wireGroup = new THREE.Group();
@@ -1007,6 +1016,20 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.rebuildGhostTrail();
   }
 
+  setPlayGhost(frames: PackedGhostFrame[] | null): void {
+    this.playGhostFrames = frames && frames.length >= 2 ? frames : null;
+    if (!this.playGhostFrames && this.ghostRunnerMesh) {
+      this.ghostRunnerMesh.visible = false;
+    }
+  }
+
+  setPlayGhostVisible(visible: boolean): void {
+    this.playGhostVisible = visible;
+    if (!visible && this.ghostRunnerMesh) {
+      this.ghostRunnerMesh.visible = false;
+    }
+  }
+
   setHoverPreview(
     cell: GridPoint | null,
     tile: TileType | null,
@@ -1083,6 +1106,9 @@ export class TileForgeEngine implements ITileForgeEngine {
     }
     if (this.playerShieldBubble) {
       this.playerShieldBubble.visible = false;
+    }
+    if (this.ghostRunnerMesh) {
+      this.ghostRunnerMesh.visible = false;
     }
     this.clearCrumbleOverlays();
     this.resetCheckpointVisuals();
@@ -1204,6 +1230,7 @@ export class TileForgeEngine implements ITileForgeEngine {
 
     this.processSimEvents(sim, events);
     this.syncPlayEntities(sim, alpha);
+    this.updatePlayGhost(sim);
     this.updateShots(sim, alpha);
     this.updateCrumbleOverlays(sim);
     this.updateWirePlayVisuals(sim);
@@ -1532,6 +1559,23 @@ export class TileForgeEngine implements ITileForgeEngine {
     if (this.skyTexture) {
       this.skyTexture.dispose();
       this.skyTexture = null;
+    }
+
+    if (this.ghostRunnerRing) {
+      this.ghostRunnerRing.geometry.dispose();
+      this.ghostRunnerRing = null;
+    }
+    if (this.ghostRunnerMat) {
+      this.ghostRunnerMat.dispose();
+      this.ghostRunnerMat = null;
+    }
+    if (this.ghostRingMat) {
+      this.ghostRingMat.dispose();
+      this.ghostRingMat = null;
+    }
+    if (this.ghostRunnerMesh) {
+      this.entityGroup.remove(this.ghostRunnerMesh);
+      this.ghostRunnerMesh = null;
     }
 
     this.actors.dispose();
@@ -2034,6 +2078,138 @@ export class TileForgeEngine implements ITileForgeEngine {
     this.playerShieldBubble = bubble;
 
     this.entityGroup.add(this.playerMesh);
+  }
+
+  private ensureGhostRunnerMesh(): void {
+    if (this.ghostRunnerMesh) return;
+    const mesh = this.actors.buildPlayer("#38bdf8");
+    mesh.name = "play_ghost_runner";
+
+    const runnerMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0.55,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      roughness: 0.25,
+    });
+    mesh.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.material = runnerMat;
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+      }
+    });
+
+    const ringGeo = new THREE.RingGeometry(0.24, 0.36, 20);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.5,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.set(0, 0.03, 0);
+    mesh.add(ring);
+
+    mesh.visible = false;
+    this.entityGroup.add(mesh);
+    this.ghostRunnerMesh = mesh;
+    this.ghostRunnerRing = ring;
+    this.ghostRunnerMat = runnerMat;
+    this.ghostRingMat = ringMat;
+  }
+
+  private updatePlayGhost(sim: SimWorld): void {
+    const frames = this.playGhostFrames;
+    if (!this.playGhostVisible || !frames || frames.length < 2) {
+      if (this.ghostRunnerMesh) {
+        this.ghostRunnerMesh.visible = false;
+      }
+      return;
+    }
+
+    const t = sim.elapsedSec;
+    const lastFrame = frames[frames.length - 1];
+    if (t > lastFrame.t + 0.5) {
+      if (this.ghostRunnerMesh) {
+        this.ghostRunnerMesh.visible = false;
+      }
+      return;
+    }
+
+    this.ensureGhostRunnerMesh();
+    const mesh = this.ghostRunnerMesh;
+    if (!mesh) return;
+
+    let a = frames[0];
+    let b = frames[0];
+    let frac = 0;
+
+    if (t >= lastFrame.t) {
+      a = lastFrame;
+      b = lastFrame;
+    } else if (t > frames[0].t) {
+      let lo = 0;
+      let hi = frames.length - 2;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (frames[mid + 1].t < t) {
+          lo = mid + 1;
+        } else if (frames[mid].t > t) {
+          hi = mid - 1;
+        } else {
+          lo = mid;
+          break;
+        }
+      }
+      const idx = THREE.MathUtils.clamp(lo, 0, frames.length - 2);
+      a = frames[idx];
+      b = frames[idx + 1];
+      const span = b.t - a.t;
+      frac = span > 1e-6 ? THREE.MathUtils.clamp((t - a.t) / span, 0, 1) : 0;
+    }
+
+    const ix = THREE.MathUtils.lerp(a.x, b.x, frac);
+    const iy = THREE.MathUtils.lerp(a.y, b.y, frac);
+    const wyBottom = sim.rows - (iy + sim.player.h * 0.5);
+
+    mesh.position.set(ix, wyBottom, LAYER_Z.play - 0.08);
+    mesh.scale.setScalar(sim.player.h);
+    mesh.visible = true;
+
+    const activeFrame = frac >= 1 ? b : a;
+    const targetRotY = activeFrame.f > 0 ? 0.92 : -0.92;
+    mesh.rotation.y += (targetRotY - mesh.rotation.y) * 0.28;
+
+    const swing =
+      activeFrame.s === "run" && t <= lastFrame.t
+        ? Math.sin(this.elapsed * 16) * 0.65
+        : activeFrame.s === "jump"
+        ? 0.35
+        : activeFrame.s === "fall"
+        ? -0.28
+        : 0;
+    const leftLeg = mesh.userData.leftLeg as THREE.Object3D | undefined;
+    const rightLeg = mesh.userData.rightLeg as THREE.Object3D | undefined;
+    const leftArm = mesh.userData.leftArm as THREE.Object3D | undefined;
+    const rightArm = mesh.userData.rightArm as THREE.Object3D | undefined;
+    if (leftLeg) leftLeg.rotation.x = swing;
+    if (rightLeg) rightLeg.rotation.x = -swing;
+    if (leftArm) leftArm.rotation.x = -swing * 0.85;
+    if (rightArm) rightArm.rotation.x = swing * 0.85;
+
+    const fade =
+      t > lastFrame.t ? THREE.MathUtils.clamp(1 - (t - lastFrame.t) / 0.5, 0, 1) : 1;
+    if (this.ghostRunnerMat) {
+      this.ghostRunnerMat.opacity = 0.42 * fade;
+    }
+    if (this.ghostRingMat) {
+      this.ghostRingMat.opacity = 0.5 * fade;
+    }
   }
 
   private syncDynamicPlayTiles(sim: SimWorld, playLayer: ArrayLike<number>): void {

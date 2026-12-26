@@ -8,8 +8,10 @@ import type {
   GridPoint,
   LayerId,
   LevelDocV1,
+  PackedGhostFrame,
   PlayHudSnapshot,
   ProjectSummary,
+  StageSizePresetId,
   StudioMode,
   TileType,
   TiltPreset,
@@ -60,6 +62,7 @@ export interface EditorStoreState {
   showGrid: boolean;
   showGhostTrail: boolean;
   showJumpRuler: boolean;
+  playGhostVisible: boolean;
   muted: boolean;
 
   hoverCell: GridPoint | null;
@@ -127,6 +130,7 @@ export interface EditorStoreState {
   toggleGrid: () => void;
   toggleGhostTrail: () => void;
   toggleJumpRuler: () => void;
+  togglePlayGhostVisible: () => void;
   toggleMute: () => void;
 
   // Direct transactional world mutations
@@ -160,6 +164,12 @@ export interface EditorStoreState {
   loadStarter: (starterId: string) => void;
   shuffleStage: () => void;
   resetFlatFloor: () => void;
+  resizeStage: (cols: number, rows: number) => void;
+  recordCreatorClear: (
+    clearTimeSec: number,
+    ghostFrames: PackedGhostFrame[]
+  ) => void;
+  captureThumbnail: () => Promise<Blob | null>;
 
   // Undo / Redo
   undo: () => void;
@@ -177,7 +187,7 @@ export interface EditorStoreState {
   // Local-first library
   initLibrary: () => Promise<void>;
   refreshProjects: () => Promise<void>;
-  createNewProject: () => Promise<void>;
+  createNewProject: (sizePreset?: StageSizePresetId) => Promise<void>;
   openProject: (id: string) => Promise<void>;
   duplicateProject: (id: string) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;

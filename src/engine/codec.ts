@@ -1,6 +1,7 @@
 import { deflateSync, inflateSync, strFromU8, strToU8 } from "fflate";
 import {
   DEFAULT_PLAYER_CONFIG,
+  STARTER_PAR_TIMES,
   createEmptyLayer,
   createEntity,
   getEntitySpec,
@@ -14,11 +15,16 @@ import {
   type BehaviorRule,
   type BehaviorTrigger,
   type BiomeId,
+  type ClearCheckMeta,
   type CustomVoxelSprite,
   type EntityArchetype,
   type EntityDrop,
   type EntityPlacement,
+  type GhostSample,
+  type GhostState,
   type LevelDocV1,
+  type MedalTier,
+  type PackedGhostFrame,
   type PlayerConfig,
   type VoxelSpriteTarget,
   type WinCondition,
@@ -27,10 +33,22 @@ import {
 } from "@/engine/types";
 
 const HASH_PREFIX = "v1=";
+const PLAYLIST_PREFIX = "p1=";
 const MAX_COMPRESSED_BYTES = 256 * 1024;
 const MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024;
 const MAX_GRID_CELLS = 256 * 256;
 const CUSTOM_SPRITE_VOXELS = 512;
+const MAX_GHOST_FRAMES = 160;
+const MAX_PLAYLIST_STAGES = 5;
+
+export const GHOST_STATES_ORDER: readonly GhostState[] = [
+  "run",
+  "jump",
+  "fall",
+  "wall",
+  "dash",
+  "dead",
+];
 
 const BASE64URL_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -137,6 +155,8 @@ interface CompactPayloadV1 {
   e?: PackedEntity[];
   wr?: PackedWire[];
   cs?: Record<string, PackedCustomSprite>;
+  cc?: [string, number, number];
+  cg?: number[];
 }
 
 /**
@@ -611,6 +631,112 @@ function unpackCustomSprites(
   return count > 0 ? out : undefined;
 }
 
+function packClearCheck(
+  clearCheck: ClearCheckMeta | undefined
+): [string, number, number] | undefined {
+  if (!clearCheck) return undefined;
+  return [
+    clearCheck.fingerprint,
+    Number(clearCheck.clearTimeSec.toFixed(2)),
+    clearCheck.clearedAt,
+  ];
+}
+
+function unpackClearCheck(
+  packed: unknown
+): ClearCheckMeta | undefined | null {
+  if (packed === undefined) return undefined;
+  if (!Array.isArray(packed) || packed.length !== 3) return null;
+  const [fingerprint, clearTimeSec, clearedAt] = packed;
+  if (
+    typeof fingerprint !== "string" ||
+    fingerprint.length < 8 ||
+    fingerprint.length > 32
+  ) {
+    return null;
+  }
+  if (
+    typeof clearTimeSec !== "number" ||
+    !Number.isFinite(clearTimeSec) ||
+    clearTimeSec <= 0 ||
+    clearTimeSec > 36000
+  ) {
+    return null;
+  }
+  if (typeof clearedAt !== "number" || !Number.isFinite(clearedAt) || clearedAt < 0) {
+    return null;
+  }
+  return { fingerprint, clearTimeSec, clearedAt };
+}
+
+function packCreatorGhost(
+  frames: PackedGhostFrame[] | undefined
+): number[] | undefined {
+  if (!frames || frames.length === 0) return undefined;
+  const out: number[] = [];
+  const limit = Math.min(frames.length, MAX_GHOST_FRAMES);
+  for (let i = 0; i < limit; i++) {
+    const g = frames[i];
+    const stateIdx = Math.max(0, GHOST_STATES_ORDER.indexOf(g.s));
+    out.push(
+      Math.round(g.t * 100),
+      Math.round(g.x * 20),
+      Math.round(g.y * 20),
+      (g.f > 0 ? 0 : 8) | stateIdx
+    );
+  }
+  return out;
+}
+
+function unpackCreatorGhost(
+  packed: unknown
+): PackedGhostFrame[] | undefined | null {
+  if (packed === undefined) return undefined;
+  if (
+    !Array.isArray(packed) ||
+    packed.length % 4 !== 0 ||
+    packed.length > MAX_GHOST_FRAMES * 4
+  ) {
+    return null;
+  }
+  const out: PackedGhostFrame[] = [];
+  for (let i = 0; i < packed.length; i += 4) {
+    const rt = packed[i];
+    const rx = packed[i + 1];
+    const ry = packed[i + 2];
+    const flags = packed[i + 3];
+    if (
+      typeof rt !== "number" ||
+      typeof rx !== "number" ||
+      typeof ry !== "number" ||
+      typeof flags !== "number" ||
+      !Number.isInteger(rt) ||
+      !Number.isInteger(rx) ||
+      !Number.isInteger(ry) ||
+      !Number.isInteger(flags) ||
+      rt < 0 ||
+      rt > 36000 * 100 ||
+      flags < 0 ||
+      (flags & ~15) !== 0
+    ) {
+      return null;
+    }
+    const stateIdx = flags & 7;
+    if (stateIdx >= GHOST_STATES_ORDER.length) return null;
+    const x = rx / 20;
+    const y = ry / 20;
+    if (x < -4 || x > 260 || y < -4 || y > 260) return null;
+    out.push({
+      t: rt / 100,
+      x,
+      y,
+      f: (flags & 8) !== 0 ? -1 : 1,
+      s: GHOST_STATES_ORDER[stateIdx],
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /**
  * Compresses a LevelDocV1 into a compact URL-safe hash fragment (`v1=...`)
  * using RLE layer packing, stripped defaults, tuple-packed entities, and deflate level 9.
@@ -650,6 +776,14 @@ export function encodeLevelToHash(level: LevelDocV1): string {
   const packedSprites = packCustomSprites(level.customSprites);
   if (packedSprites) {
     payload.cs = packedSprites;
+  }
+  const packedClearCheck = packClearCheck(level.clearCheck);
+  if (packedClearCheck) {
+    payload.cc = packedClearCheck;
+  }
+  const packedCreatorGhost = packCreatorGhost(level.creatorGhost);
+  if (packedCreatorGhost) {
+    payload.cg = packedCreatorGhost;
   }
 
   const jsonBytes = strToU8(JSON.stringify(payload));
@@ -731,6 +865,12 @@ export function decodeLevelFromHash(hash: string): LevelDocV1 | null {
     const customSprites = unpackCustomSprites(raw.cs);
     if (customSprites === null) return null;
 
+    const clearCheck = unpackClearCheck(raw.cc);
+    if (clearCheck === null) return null;
+
+    const creatorGhost = unpackCreatorGhost(raw.cg);
+    if (creatorGhost === null) return null;
+
     const reconstructed: LevelDocV1 = {
       v: 1,
       id: typeof raw.i === "string" ? raw.i : "",
@@ -756,10 +896,150 @@ export function decodeLevelFromHash(hash: string): LevelDocV1 | null {
       updatedAt: typeof raw.u === "number" ? raw.u : 0,
       ...(wires !== undefined ? { wires } : {}),
       ...(customSprites !== undefined ? { customSprites } : {}),
+      ...(clearCheck !== undefined ? { clearCheck } : {}),
+      ...(creatorGhost !== undefined ? { creatorGhost } : {}),
     };
 
     const validated = parseAndMigrateLevel(reconstructed);
     return validated.ok ? validated.level : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns true if the level carries a clear-check stamp whose fingerprint still
+ * matches the current level geometry, entities, wires, sprites, and metadata.
+ */
+export function isClearCheckValid(level: LevelDocV1): boolean {
+  return Boolean(
+    level.clearCheck &&
+      level.clearCheck.clearTimeSec > 0 &&
+      level.clearCheck.fingerprint === computeLevelFingerprint(level)
+  );
+}
+
+/**
+ * Resolves the target par time (seconds) for medal grading.
+ */
+export function getStageParTime(level: LevelDocV1): number {
+  if (isClearCheckValid(level)) {
+    return level.clearCheck!.clearTimeSec;
+  }
+  if (STARTER_PAR_TIMES[level.id]) {
+    return STARTER_PAR_TIMES[level.id];
+  }
+  return Math.max(12, Math.round(level.cols * 0.65));
+}
+
+/**
+ * Computes the medal tier earned for completing a stage in `elapsedSec` vs `parTimeSec`.
+ */
+export function computeMedalTier(
+  elapsedSec: number,
+  parTimeSec: number
+): MedalTier {
+  if (elapsedSec <= parTimeSec * 1.05) return "gold";
+  if (elapsedSec <= parTimeSec * 1.3) return "silver";
+  if (elapsedSec <= parTimeSec * 1.75) return "bronze";
+  return "none";
+}
+
+/**
+ * Converts simulation GhostSample points into compact PackedGhostFrame entries,
+ * uniformly downsampling to `maxFrames` while always preserving first and last frames.
+ */
+export function packGhostFrames(
+  samples: GhostSample[],
+  maxFrames = MAX_GHOST_FRAMES
+): PackedGhostFrame[] {
+  if (samples.length === 0 || maxFrames <= 0) return [];
+  const packed: PackedGhostFrame[] = samples.map((s, idx) => ({
+    t: Number((s.t ?? idx * (4 / 60)).toFixed(2)),
+    x: Number(s.x.toFixed(2)),
+    y: Number(s.y.toFixed(2)),
+    f: s.facing ?? (s.vx < -0.1 ? -1 : 1),
+    s: s.state,
+  }));
+  if (maxFrames < 2 || packed.length <= maxFrames) {
+    return packed.slice(0, maxFrames);
+  }
+  const sampled: PackedGhostFrame[] = [];
+  const lastIdx = packed.length - 1;
+  for (let i = 0; i < maxFrames; i++) {
+    const idx = Math.round((i * lastIdx) / (maxFrames - 1));
+    sampled.push(packed[idx]);
+  }
+  return sampled;
+}
+
+/**
+ * Compresses up to 5 stages into a shareable `p1=...` playlist hash fragment.
+ */
+export function encodePlaylistToHash(
+  title: string,
+  levels: LevelDocV1[]
+): string {
+  const cleanedTitle = title.trim().slice(0, 80) || "Untitled Playlist";
+  const payload = {
+    t: cleanedTitle,
+    s: levels.slice(0, MAX_PLAYLIST_STAGES).map(encodeLevelToHash),
+  };
+  const jsonBytes = strToU8(JSON.stringify(payload));
+  const compressed = deflateSync(jsonBytes, { level: 9 });
+  return `${PLAYLIST_PREFIX}${bytesToBase64Url(compressed)}`;
+}
+
+/**
+ * Decodes and validates a `p1=...` playlist hash (with or without leading `#`).
+ * Requires 1..5 valid stages; returns `null` safely on invalid input.
+ */
+export function decodePlaylistFromHash(
+  hash: string
+): { title: string; levels: LevelDocV1[] } | null {
+  try {
+    if (typeof hash !== "string") return null;
+    const stripped = hash.trim().replace(/^#/, "");
+    if (!stripped.startsWith(PLAYLIST_PREFIX)) return null;
+
+    const encoded = stripped.slice(PLAYLIST_PREFIX.length);
+    if (encoded.length === 0) return null;
+
+    const compressed = base64UrlToBytes(encoded);
+    if (!compressed || compressed.byteLength === 0) return null;
+    if (compressed.byteLength > MAX_COMPRESSED_BYTES * 2) return null;
+
+    const inflated = inflateSync(compressed);
+    if (inflated.byteLength > MAX_DECOMPRESSED_BYTES * 2) return null;
+
+    const parsed: unknown = JSON.parse(strFromU8(inflated));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return null;
+    }
+    const raw = parsed as Record<string, unknown>;
+    if (typeof raw.t !== "string") return null;
+    const title = raw.t.trim().slice(0, 80) || "Untitled Playlist";
+
+    if (
+      !Array.isArray(raw.s) ||
+      raw.s.length < 1 ||
+      raw.s.length > MAX_PLAYLIST_STAGES
+    ) {
+      return null;
+    }
+
+    const levels: LevelDocV1[] = [];
+    for (const item of raw.s) {
+      if (typeof item !== "string") return null;
+      const decoded = decodeLevelFromHash(item);
+      if (!decoded) return null;
+      levels.push(decoded);
+    }
+
+    if (levels.length < 1 || levels.length > MAX_PLAYLIST_STAGES) {
+      return null;
+    }
+    return { title, levels };
   } catch {
     return null;
   }

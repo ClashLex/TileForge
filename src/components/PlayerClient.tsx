@@ -14,8 +14,19 @@ import {
   stopBgm,
   unlockAudio,
 } from "@/engine/audio";
+import { readStageFile } from "@/engine/cartridge";
 import { cloneLevelDoc, STARTER_WORLDS } from "@/engine/catalog";
-import { decodeLevelFromHash, encodeLevelToHash } from "@/engine/codec";
+import {
+  computeLevelFingerprint,
+  computeMedalTier,
+  decodeLevelFromHash,
+  decodePlaylistFromHash,
+  encodeLevelToHash,
+  getStageParTime,
+  isClearCheckValid,
+  packGhostFrames,
+} from "@/engine/codec";
+import { GamepadPoller } from "@/engine/gamepad";
 import {
   createSimWorld,
   getPlayHudSnapshot,
@@ -25,18 +36,24 @@ import { TileForgeEngine } from "@/engine/renderer/TileForgeEngine";
 import {
   FIXED_DT,
   type LevelDocV1,
+  type MedalTier,
   type PlayHudSnapshot,
   type SimInput,
   type SimWorld,
+  type StageRecord,
   type TiltPreset,
 } from "@/engine/types";
+import {
+  getStageRecord,
+  listStageRecords,
+  saveStageRecordIfBetter,
+} from "@/store/storage";
 
 interface PlayerClientProps {
   embed?: boolean;
 }
 
 const TILT_ORDER: TiltPreset[] = ["diorama", "classic", "flat"];
-const CAMPAIGN_STAGES = STARTER_WORLDS.map((w) => ({ id: w.id, name: w.name }));
 
 function makeEmptyHud(level: LevelDocV1): PlayHudSnapshot {
   return {
@@ -63,6 +80,10 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
   const heldKeysRef = useRef<Set<string>>(new Set());
   const queuedRef = useRef({ jump: false, dash: false, shoot: false });
   const bgmStartedRef = useRef(false);
+  const ghostVisibleRef = useRef(true);
+  const victoryRecordedRef = useRef(false);
+  const dragDepthRef = useRef(0);
+  const dropErrorTimerRef = useRef<number | null>(null);
 
   const [level, setLevel] = useState<LevelDocV1 | null>(null);
   const [hud, setHud] = useState<PlayHudSnapshot | null>(null);
@@ -70,12 +91,28 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
   const [tiltPreset, setTiltPreset] = useState<TiltPreset>("diorama");
   const [remixHref, setRemixHref] = useState<string>("/");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [dropError, setDropError] = useState<string | null>(null);
 
-  // Campaign mode state (active when loaded without #v1=... hash)
+  // Campaign / custom playlist mode state
+  const [customStages, setCustomStages] = useState<LevelDocV1[] | null>(null);
+  const [playlistTitle, setPlaylistTitle] = useState<string | undefined>(
+    undefined
+  );
   const [isCampaign, setIsCampaign] = useState(false);
   const [stageIndex, setStageIndex] = useState(0);
   const [clearedIndices, setClearedIndices] = useState<number[]>([]);
   const [campaignScore, setCampaignScore] = useState(0);
+
+  // Phase 3 records, medals, ghost runner, and drag-and-drop state
+  const [stageRecords, setStageRecords] = useState<Record<string, StageRecord>>(
+    {}
+  );
+  const [bestRecord, setBestRecord] = useState<StageRecord | null>(null);
+  const [runMedal, setRunMedal] = useState<MedalTier>("none");
+  const [isNewBest, setIsNewBest] = useState(false);
+  const [hasGhost, setHasGhost] = useState(false);
+  const [ghostVisible, setGhostVisible] = useState(true);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const ensureBgm = useCallback((biome: LevelDocV1["biome"]) => {
     unlockAudio();
@@ -87,19 +124,35 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
     }
   }, []);
 
-  // Resolve initial level from URL hash (#v1=...) or campaign (?preset=... / default stage 0)
+  // Resolve initial level from URL hash (#p1=..., #v1=...) or campaign (?preset=... / default stage 0)
   useEffect(() => {
     const hash = window.location.hash || "";
     const params = new URLSearchParams(window.location.search);
     const presetParam = params.get("preset");
 
     let resolved: LevelDocV1 | null = null;
-    if (hash.includes("v1=")) {
+    if (hash.includes("p1=")) {
+      const pl = decodePlaylistFromHash(hash);
+      if (!pl || pl.levels.length === 0) {
+        setErrorMsg("This playlist link appears incomplete or damaged.");
+        return;
+      }
+      setCustomStages(pl.levels);
+      setPlaylistTitle(pl.title);
+      setIsCampaign(!embed);
+      setStageIndex(0);
+      setClearedIndices([]);
+      setCampaignScore(0);
+      resolved = cloneLevelDoc(pl.levels[0]);
+      setRemixHref(`/#${encodeLevelToHash(resolved)}`);
+    } else if (hash.includes("v1=")) {
       resolved = decodeLevelFromHash(hash);
       if (!resolved) {
         setErrorMsg("This share link appears incomplete or damaged.");
         return;
       }
+      setCustomStages(null);
+      setPlaylistTitle(undefined);
       setIsCampaign(false);
       setRemixHref(`/#${encodeLevelToHash(resolved)}`);
     } else {
@@ -109,6 +162,8 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
             STARTER_WORLDS.findIndex((w) => w.id === presetParam)
           )
         : 0;
+      setCustomStages(null);
+      setPlaylistTitle(undefined);
       setIsCampaign(!embed);
       setStageIndex(idx);
       resolved = cloneLevelDoc(STARTER_WORLDS[idx].build());
@@ -119,12 +174,114 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
     levelRef.current = resolved;
     setLevel(resolved);
     setHud(makeEmptyHud(resolved));
+
+    let cancelled = false;
+    void listStageRecords().then((recs) => {
+      if (!cancelled) setStageRecords(recs);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [embed]);
+
+  // Full-window drag-and-drop import for PNG cartridges and JSON stage files
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) =>
+      Boolean(e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files"));
+
+    const showDropError = (msg: string) => {
+      setDropError(msg);
+      if (dropErrorTimerRef.current !== null) {
+        window.clearTimeout(dropErrorTimerRef.current);
+      }
+      dropErrorTimerRef.current = window.setTimeout(() => {
+        setDropError(null);
+        dropErrorTimerRef.current = null;
+      }, 4200);
+    };
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDraggingFile(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = "copy";
+      }
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setIsDraggingFile(false);
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setIsDraggingFile(false);
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+
+      void readStageFile(file).then((result) => {
+        if (!result.ok) {
+          showDropError(result.error);
+          return;
+        }
+        const loaded = result.level;
+        setErrorMsg(null);
+        setDropError(null);
+        setCustomStages(null);
+        setPlaylistTitle(undefined);
+        setIsCampaign(false);
+        setStageIndex(0);
+        setClearedIndices([]);
+        setCampaignScore(0);
+        setRemixHref(`/#${encodeLevelToHash(loaded)}`);
+        document.title = `${loaded.title} — TileForge 2.5D`;
+        levelRef.current = loaded;
+        setLevel(loaded);
+        setHud(makeEmptyHud(loaded));
+        heldKeysRef.current.clear();
+        queuedRef.current = { jump: false, dash: false, shoot: false };
+        if (bgmStartedRef.current) {
+          setBgmBiome(loaded.biome);
+          playModeSwitch(true);
+        }
+      });
+    };
+
+    window.addEventListener("dragenter", onDragEnter);
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("dragleave", onDragLeave);
+    window.addEventListener("drop", onDrop);
+    return () => {
+      window.removeEventListener("dragenter", onDragEnter);
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("dragleave", onDragLeave);
+      window.removeEventListener("drop", onDrop);
+      if (dropErrorTimerRef.current !== null) {
+        window.clearTimeout(dropErrorTimerRef.current);
+        dropErrorTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const loadCampaignStage = useCallback(
     (idx: number) => {
-      const clamped = Math.max(0, Math.min(STARTER_WORLDS.length - 1, idx));
-      const next = cloneLevelDoc(STARTER_WORLDS[clamped].build());
+      const total = customStages ? customStages.length : STARTER_WORLDS.length;
+      const clamped = Math.max(0, Math.min(total - 1, idx));
+      const next = customStages
+        ? cloneLevelDoc(customStages[clamped])
+        : cloneLevelDoc(STARTER_WORLDS[clamped].build());
       levelRef.current = next;
       setStageIndex(clamped);
       setLevel(next);
@@ -138,7 +295,7 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
         playModeSwitch(true);
       }
     },
-    []
+    [customStages]
   );
 
   const handleSelectStage = useCallback(
@@ -150,15 +307,16 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
   );
 
   const handleNextStage = useCallback(() => {
+    const total = customStages ? customStages.length : STARTER_WORLDS.length;
     const scoreToAdd = simRef.current?.player.score ?? 0;
     setClearedIndices((prev) =>
       prev.includes(stageIndex) ? prev : [...prev, stageIndex]
     );
     setCampaignScore((prev) => prev + scoreToAdd);
-    if (stageIndex < STARTER_WORLDS.length - 1) {
+    if (stageIndex < total - 1) {
       loadCampaignStage(stageIndex + 1);
     }
-  }, [stageIndex, loadCampaignStage]);
+  }, [stageIndex, customStages, loadCampaignStage]);
 
   const handleRestartCampaign = useCallback(() => {
     setClearedIndices([]);
@@ -171,13 +329,23 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
     const engine = engineRef.current;
     if (!lv || !engine) return;
     ensureBgm(lv.biome);
+    victoryRecordedRef.current = false;
+    setRunMedal("none");
+    setIsNewBest(false);
     const nextSim = createSimWorld(lv, null);
     simRef.current = nextSim;
     queuedRef.current = { jump: false, dash: false, shoot: false };
+    engine.setPlayGhostVisible(ghostVisibleRef.current);
     engine.enterPlayMode(nextSim, lv);
     setHud(getPlayHudSnapshot(nextSim));
     playModeSwitch(true);
   }, [ensureBgm]);
+
+  // Keep ghost visibility synchronized without restarting the active run
+  useEffect(() => {
+    ghostVisibleRef.current = ghostVisible;
+    engineRef.current?.setPlayGhostVisible(ghostVisible);
+  }, [ghostVisible]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -196,6 +364,13 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
       }
     }
 
+    const stageKey = computeLevelFingerprint(level);
+    let cancelled = false;
+    victoryRecordedRef.current = false;
+    setRunMedal("none");
+    setIsNewBest(false);
+    setBestRecord(null);
+
     engine.syncFullLevel(level);
     engine.setTiltPreset(tiltPreset);
     engine.setOverlayFlags({
@@ -203,14 +378,33 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
       showGhostTrail: false,
       showJumpRuler: false,
     });
+    const creatorGhost = isClearCheckValid(level)
+      ? level.creatorGhost ?? null
+      : null;
+    engine.setPlayGhost(creatorGhost);
+    engine.setPlayGhostVisible(ghostVisibleRef.current);
+    setHasGhost(Boolean(creatorGhost && creatorGhost.length >= 2));
     engine.resize();
     setBgmBiome(level.biome);
+
+    void getStageRecord(stageKey).then((rec) => {
+      if (cancelled) return;
+      if (rec) {
+        setBestRecord(rec);
+        setStageRecords((prev) => ({ ...prev, [stageKey]: rec }));
+        if (rec.ghost && rec.ghost.length >= 2) {
+          engine?.setPlayGhost(rec.ghost);
+          setHasGhost(true);
+        }
+      }
+    });
 
     const initialSim = createSimWorld(level, null);
     simRef.current = initialSim;
     engine.enterPlayMode(initialSim, level);
     setHud(getPlayHudSnapshot(initialSim));
 
+    const gamepad = new GamepadPoller();
     let rafId = 0;
     let lastTs = 0;
     let acc = 0;
@@ -277,7 +471,10 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
     const onKeyUp = (e: KeyboardEvent) => {
       heldKeysRef.current.delete(e.code);
     };
-    const onBlur = () => heldKeysRef.current.clear();
+    const onBlur = () => {
+      heldKeysRef.current.clear();
+      gamepad.reset();
+    };
     const onResize = () => engine?.resize();
     const onVisibility = () => {
       hidden = document.hidden;
@@ -300,18 +497,34 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
 
       const sim = simRef.current;
       if (!sim) return;
+
+      const gp = gamepad.poll();
+      if (gp.restartPressed) {
+        restartRun();
+        return;
+      }
+      if (gp.jumpPressed || gp.dashPressed || gp.shootPressed) {
+        ensureBgm(level.biome);
+      }
+      if (gp.jumpPressed) queuedRef.current.jump = true;
+      if (gp.dashPressed) queuedRef.current.dash = true;
+      if (gp.shootPressed) queuedRef.current.shoot = true;
+
       acc += dt;
       const events = [];
 
       while (acc >= FIXED_DT) {
         const keys = heldKeysRef.current;
         const input: SimInput = {
-          left: keys.has("KeyA") || keys.has("ArrowLeft"),
-          right: keys.has("KeyD") || keys.has("ArrowRight"),
-          up: keys.has("KeyW") || keys.has("ArrowUp"),
-          down: keys.has("KeyS") || keys.has("ArrowDown"),
+          left: keys.has("KeyA") || keys.has("ArrowLeft") || gp.left,
+          right: keys.has("KeyD") || keys.has("ArrowRight") || gp.right,
+          up: keys.has("KeyW") || keys.has("ArrowUp") || gp.up,
+          down: keys.has("KeyS") || keys.has("ArrowDown") || gp.down,
           jumpHeld:
-            keys.has("Space") || keys.has("KeyW") || keys.has("ArrowUp"),
+            keys.has("Space") ||
+            keys.has("KeyW") ||
+            keys.has("ArrowUp") ||
+            gp.jumpHeld,
           jumpPressed: queuedRef.current.jump,
           dashPressed: queuedRef.current.dash,
           shootPressed: queuedRef.current.shoot,
@@ -326,6 +539,30 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
           playSimEvent(out[i]);
         }
         acc -= FIXED_DT;
+      }
+
+      if (sim.ended && sim.won && !victoryRecordedRef.current) {
+        victoryRecordedRef.current = true;
+        const par = getStageParTime(level);
+        const medal = computeMedalTier(sim.elapsedSec, par);
+        const ghost = packGhostFrames(sim.ghostTrail, 360);
+        setRunMedal(medal);
+        void saveStageRecordIfBetter(
+          stageKey,
+          sim.elapsedSec,
+          sim.player.score,
+          medal,
+          ghost
+        ).then(({ record, isNewBest: newBest }) => {
+          if (cancelled) return;
+          setBestRecord(record);
+          setIsNewBest(newBest);
+          setStageRecords((prev) => ({ ...prev, [stageKey]: record }));
+          if (record.ghost && record.ghost.length >= 2) {
+            engine?.setPlayGhost(record.ghost);
+            setHasGhost(true);
+          }
+        });
       }
 
       engine.renderSimFrame(
@@ -348,6 +585,7 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
     rafId = window.requestAnimationFrame(frame);
 
     return () => {
+      cancelled = true;
       window.cancelAnimationFrame(rafId);
       canvas.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
@@ -375,6 +613,10 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
       setAudioMuted(!m);
       return !m;
     });
+  }, []);
+
+  const handleToggleGhost = useCallback(() => {
+    setGhostVisible((prev) => !prev);
   }, []);
 
   const handleCycleTilt = useCallback(() => {
@@ -414,15 +656,49 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
     [ensureBgm]
   );
 
+  const starterStagesMeta = useMemo(
+    () =>
+      STARTER_WORLDS.map((w) => {
+        const doc = w.build();
+        return {
+          id: w.id,
+          name: w.name,
+          recordKey: computeLevelFingerprint(doc),
+        };
+      }),
+    []
+  );
+
+  const activeStagesMeta = useMemo(() => {
+    if (customStages) {
+      return customStages.map((doc, idx) => ({
+        id: doc.id || `stage_${idx + 1}`,
+        name: doc.title || `Stage ${idx + 1}`,
+        recordKey: computeLevelFingerprint(doc),
+      }));
+    }
+    return starterStagesMeta;
+  }, [customStages, starterStagesMeta]);
+
+  const parTimeSec = useMemo(
+    () => (level ? getStageParTime(level) : undefined),
+    [level]
+  );
+
+  const clearChecked = useMemo(
+    () => (level ? isClearCheckValid(level) : false),
+    [level]
+  );
+
   const campaignProps = useMemo<PlayCampaignProps | undefined>(() => {
     if (!isCampaign || embed) return undefined;
     return {
       stageIndex,
-      totalStages: STARTER_WORLDS.length,
-      stageTitle: STARTER_WORLDS[stageIndex]?.name ?? "Stage",
+      totalStages: activeStagesMeta.length,
+      stageTitle: activeStagesMeta[stageIndex]?.name ?? "Stage",
       clearedIndices,
       totalScore: campaignScore,
-      stages: CAMPAIGN_STAGES,
+      stages: activeStagesMeta,
       onSelectStage: handleSelectStage,
       onNextStage: handleNextStage,
       onRestartCampaign: handleRestartCampaign,
@@ -431,6 +707,7 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
     isCampaign,
     embed,
     stageIndex,
+    activeStagesMeta,
     clearedIndices,
     campaignScore,
     handleSelectStage,
@@ -478,7 +755,35 @@ export default function PlayerClient({ embed = false }: PlayerClientProps) {
           onTouchInput={handleTouchInput}
           remixHref={embed ? undefined : remixHref}
           campaign={campaignProps}
+          parTimeSec={parTimeSec}
+          bestTimeSec={bestRecord?.bestTimeSec ?? null}
+          bestMedal={bestRecord?.medal}
+          runMedal={runMedal}
+          isNewBest={isNewBest}
+          clearChecked={clearChecked}
+          hasGhost={hasGhost}
+          ghostVisible={ghostVisible}
+          onToggleGhost={handleToggleGhost}
+          stageRecords={stageRecords}
+          playlistTitle={playlistTitle}
         />
+      ) : null}
+      {isDraggingFile ? (
+        <div id="player-drop-overlay" className="drop-overlay" role="status">
+          <div className="drop-overlay-card">
+            <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 6 }}>
+              Drop PNG Cartridge or JSON Stage
+            </div>
+            <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+              Release to load and play immediately
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {dropError ? (
+        <div className="error-banner" role="alert">
+          {dropError}
+        </div>
       ) : null}
     </main>
   );

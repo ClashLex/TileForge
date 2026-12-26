@@ -7,12 +7,15 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Play,
+  ShieldAlert,
+  ShieldCheck,
   Upload,
   X,
 } from "lucide-react";
-import { encodeLevelToHash } from "@/engine/codec";
-import { parseAndMigrateLevel } from "@/engine/schema";
-import { useEditorStore } from "@/store/editorStore";
+import { readStageFile, renderCartridgeCardPng } from "@/engine/cartridge";
+import { encodeLevelToHash, isClearCheckValid } from "@/engine/codec";
+import { formatClearTime, useEditorStore } from "@/store/editorStore";
 
 function slugifyTitle(title: string): string {
   const cleaned = title
@@ -27,12 +30,18 @@ export default function ShareModal() {
   const shareModalOpen = useEditorStore((s) => s.shareModalOpen);
   const level = useEditorStore((s) => s.level);
   const openShareModal = useEditorStore((s) => s.openShareModal);
+  const startPlay = useEditorStore((s) => s.startPlay);
   const loadLevel = useEditorStore((s) => s.loadLevel);
+  const captureThumbnail = useEditorStore((s) => s.captureThumbnail);
   const pushToast = useEditorStore((s) => s.pushToast);
 
   const [origin, setOrigin] = useState("");
   const [copiedTarget, setCopiedTarget] = useState<"url" | "embed" | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [cartridgeBlob, setCartridgeBlob] = useState<Blob | null>(null);
+  const [cartridgeUrl, setCartridgeUrl] = useState<string | null>(null);
+  const [cartridgeLoading, setCartridgeLoading] = useState(false);
+  const [cartridgeError, setCartridgeError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -57,9 +66,58 @@ export default function ShareModal() {
     };
   }, [shareModalOpen, openShareModal]);
 
+  useEffect(() => {
+    if (!shareModalOpen) {
+      setCartridgeBlob(null);
+      setCartridgeUrl(null);
+      setCartridgeLoading(false);
+      setCartridgeError(null);
+      return;
+    }
+
+    let cancelled = false;
+    let localUrl: string | null = null;
+    setCartridgeLoading(true);
+    setCartridgeError(null);
+    setCartridgeBlob(null);
+    setCartridgeUrl(null);
+
+    void (async () => {
+      try {
+        const thumbBlob = await captureThumbnail();
+        if (cancelled) return;
+        const pngBlob = await renderCartridgeCardPng(level, thumbBlob);
+        if (cancelled) return;
+        localUrl = URL.createObjectURL(pngBlob);
+        setCartridgeBlob(pngBlob);
+        setCartridgeUrl(localUrl);
+      } catch {
+        if (!cancelled) {
+          setCartridgeError("Could not generate cartridge preview.");
+        }
+      } finally {
+        if (!cancelled) {
+          setCartridgeLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (localUrl) {
+        URL.revokeObjectURL(localUrl);
+      }
+    };
+  }, [shareModalOpen, level, captureThumbnail]);
+
   const hash = useMemo(() => {
     if (!shareModalOpen) return "";
     return encodeLevelToHash(level);
+  }, [shareModalOpen, level]);
+
+  const clearValid = useMemo(() => {
+    if (!shareModalOpen) return false;
+    return isClearCheckValid(level);
   }, [shareModalOpen, level]);
 
   if (!shareModalOpen) return null;
@@ -95,6 +153,19 @@ export default function ShareModal() {
     }, 1800);
   };
 
+  const handleExportCartridge = () => {
+    if (!cartridgeBlob) return;
+    const url = URL.createObjectURL(cartridgeBlob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${slugifyTitle(level.title)}.png`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    pushToast("Cartridge PNG downloaded");
+  };
+
   const handleExportFile = () => {
     const blob = new Blob([JSON.stringify(level, null, 2)], {
       type: "application/json",
@@ -117,16 +188,7 @@ export default function ShareModal() {
     setImportError(null);
 
     try {
-      const text = await file.text();
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        setImportError("That file is not valid stage JSON.");
-        return;
-      }
-
-      const result = parseAndMigrateLevel(parsed);
+      const result = await readStageFile(file);
       if (!result.ok) {
         setImportError(result.error);
         return;
@@ -134,7 +196,9 @@ export default function ShareModal() {
 
       loadLevel(result.level, undefined, true);
       openShareModal(false);
-      pushToast(`Imported "${result.level.title}"`);
+      pushToast(
+        `Imported ${result.source === "png" ? "cartridge" : "stage"} "${result.level.title}"`
+      );
     } catch {
       setImportError("Could not read that file. Please try another stage export.");
     }
@@ -157,7 +221,7 @@ export default function ShareModal() {
           <div>
             <h2 className="modal-title">Share Stage</h2>
             <p className="modal-desc">
-              Send a playable link, embed this stage anywhere, or save a backup file.
+              Share a playable link, download a PNG cartridge, embed, or back up JSON.
             </p>
           </div>
           <button
@@ -171,7 +235,95 @@ export default function ShareModal() {
           </button>
         </div>
 
-        <div>
+        <div className={`clear-status-card ${clearValid ? "verified" : "unverified"}`}>
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 8,
+              minWidth: 0,
+              fontSize: 12,
+              fontWeight: 600,
+            }}
+          >
+            {clearValid ? (
+              <>
+                <ShieldCheck size={16} style={{ flex: "none" }} />
+                <span>
+                  Clear-Checked · {formatClearTime(level.clearCheck!.clearTimeSec)} · Creator Ghost Embedded
+                </span>
+              </>
+            ) : (
+              <>
+                <ShieldAlert size={16} style={{ flex: "none" }} />
+                <span>Not clear-checked since last edit</span>
+              </>
+            )}
+          </span>
+          {!clearValid ? (
+            <button
+              id="verify-clear-btn"
+              type="button"
+              className="hud-btn amber"
+              style={{ flex: "none" }}
+              onClick={() => {
+                openShareModal(false);
+                startPlay(null);
+              }}
+            >
+              <Play size={13} />
+              Verify Now
+            </button>
+          ) : null}
+        </div>
+
+        <div id="cartridge-section" style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              marginBottom: 6,
+            }}
+          >
+            <span className="section-label" style={{ marginBottom: 0 }}>
+              PNG Cartridge
+            </span>
+            <span className="choice-sub">768×512 · drop to play</span>
+          </div>
+          <div className="cartridge-preview-frame">
+            {cartridgeUrl ? (
+              <img
+                src={cartridgeUrl}
+                className="cartridge-preview-img"
+                alt={`${level.title || "Untitled Stage"} cartridge preview`}
+              />
+            ) : cartridgeError ? (
+              <span className="choice-sub" role="alert">
+                {cartridgeError}
+              </span>
+            ) : (
+              <span className="choice-sub">
+                {cartridgeLoading ? "Rendering cartridge preview..." : "Preparing preview..."}
+              </span>
+            )}
+          </div>
+          <div className="action-row" style={{ marginTop: 8 }}>
+            <button
+              id="export-cartridge-btn"
+              type="button"
+              className="hud-btn amber"
+              disabled={!cartridgeBlob || cartridgeLoading}
+              onClick={handleExportCartridge}
+            >
+              <Download size={14} />
+              Download Cartridge (.png)
+            </button>
+          </div>
+        </div>
+
+        <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
           <div
             style={{
               display: "flex",
@@ -254,13 +406,13 @@ export default function ShareModal() {
               onClick={() => fileInputRef.current?.click()}
             >
               <Upload size={14} />
-              Import JSON
+              Import Cartridge / JSON
             </button>
             <input
               ref={fileInputRef}
               id="import-json-input"
               type="file"
-              accept="application/json,.json"
+              accept="image/png,.png,application/json,.json"
               className="sr-only"
               onChange={(e) => void handleImportFile(e)}
             />

@@ -186,6 +186,32 @@ export interface LevelLayers {
   fg: number[];
 }
 
+export type MedalTier = "none" | "bronze" | "silver" | "gold";
+export type StageSizePresetId = "standard" | "wide" | "tower";
+
+export interface ClearCheckMeta {
+  fingerprint: string;
+  clearTimeSec: number;
+  clearedAt: number;
+}
+
+export interface PackedGhostFrame {
+  t: number;
+  x: number;
+  y: number;
+  f: 1 | -1;
+  s: GhostState;
+}
+
+export interface StageRecord {
+  stageKey: string;
+  bestTimeSec: number;
+  bestScore: number;
+  medal: MedalTier;
+  updatedAt: number;
+  ghost?: PackedGhostFrame[];
+}
+
 export interface LevelDocV1 {
   v: 1;
   id: string;
@@ -203,6 +229,10 @@ export interface LevelDocV1 {
   wires?: WireLink[];
   /** Phase 2 optional 8x8x8 custom voxel models keyed by target ("player" | archetype). */
   customSprites?: Partial<Record<VoxelSpriteTarget, CustomVoxelSprite>>;
+  /** Phase 3 optional creator clear-check verification stamp. */
+  clearCheck?: ClearCheckMeta;
+  /** Phase 3 optional packed creator ghost replay frames. */
+  creatorGhost?: PackedGhostFrame[];
 }
 
 export type StudioMode = "build" | "play";
@@ -228,6 +258,10 @@ export interface GhostSample {
   vx: number;
   vy: number;
   state: GhostState;
+  /** Optional elapsed timestamp (seconds) for live ghost racing. */
+  t?: number;
+  /** Optional facing direction (1 = right, -1 = left). */
+  facing?: 1 | -1;
 }
 
 export type SimEvent =
@@ -295,6 +329,10 @@ export interface ProjectSummary {
   updatedAt: number;
   thumbnailUrl?: string;
   presetId?: string;
+  cols?: number;
+  rows?: number;
+  clearChecked?: boolean;
+  clearTimeSec?: number;
 }
 
 export interface SimInput {

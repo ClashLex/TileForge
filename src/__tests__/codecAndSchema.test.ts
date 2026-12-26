@@ -1,18 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { STARTER_WORLDS, cloneLevelDoc, createEntity } from "@/engine/catalog";
+import {
+  CARTRIDGE_CHUNK_KEYWORD,
+  embedLevelInPngBytes,
+  extractLevelFromPngBytes,
+} from "@/engine/cartridge";
+import {
+  STARTER_PAR_TIMES,
+  STARTER_WORLDS,
+  cloneLevelDoc,
+  createEntity,
+  resizeLevelDoc,
+} from "@/engine/catalog";
 import {
   computeLevelFingerprint,
+  computeMedalTier,
   decodeLevelFromHash,
+  decodePlaylistFromHash,
   decodeRleLayer,
   encodeLevelToHash,
+  encodePlaylistToHash,
   encodeRleLayer,
+  getStageParTime,
+  isClearCheckValid,
+  packGhostFrames,
 } from "@/engine/codec";
 import { parseAndMigrateLevel } from "@/engine/schema";
 import {
   TILE_PX,
   TileCode,
   type CustomVoxelSprite,
+  type GhostSample,
   type LevelDocV1,
+  type PackedGhostFrame,
 } from "@/engine/types";
 import {
   CommandHistory,
@@ -526,5 +545,260 @@ describe("storage in-memory fallback in Node environment", () => {
     await storage.deleteProject("test_proj_1");
     if (copy) await storage.deleteProject(copy.id);
     expect(await storage.loadProject("test_proj_1")).toBeNull();
+  });
+
+  it("populates clearCheck/dimension fields in listProjects and tracks stage records", async () => {
+    const doc = cloneLevelDoc(STARTER_WORLDS[0].build());
+    doc.id = "test_proj_p3_rec";
+    doc.updatedAt = 2000;
+    doc.clearCheck = {
+      fingerprint: computeLevelFingerprint(doc),
+      clearTimeSec: 14.25,
+      clearedAt: 1735200000000,
+    };
+
+    await storage.saveProject(doc);
+    const list = await storage.listProjects();
+    const entry = list.find((p) => p.id === "test_proj_p3_rec");
+    expect(entry?.cols).toBe(doc.cols);
+    expect(entry?.rows).toBe(doc.rows);
+    expect(entry?.clearChecked).toBe(true);
+    expect(entry?.clearTimeSec).toBe(14.25);
+
+    const ghost1: PackedGhostFrame[] = [{ t: 0, x: 2, y: 15, f: 1, s: "run" }];
+    const first = await storage.saveStageRecordIfBetter(
+      "stage_key_test",
+      20.5,
+      500,
+      "silver",
+      ghost1
+    );
+    expect(first.isNewBest).toBe(true);
+    expect(first.record.bestTimeSec).toBe(20.5);
+    expect(first.record.medal).toBe("silver");
+
+    // Slower time with higher score keeps old bestTimeSec and ghost, upgrades score
+    const slower = await storage.saveStageRecordIfBetter(
+      "stage_key_test",
+      25.0,
+      900,
+      "bronze",
+      [{ t: 0, x: 9, y: 9, f: -1, s: "fall" }]
+    );
+    expect(slower.isNewBest).toBe(false);
+    expect(slower.record.bestTimeSec).toBe(20.5);
+    expect(slower.record.bestScore).toBe(900);
+    expect(slower.record.medal).toBe("silver");
+    expect(slower.record.ghost).toEqual(ghost1);
+
+    // Faster time replaces bestTimeSec and ghost, preserves max score & medal
+    const ghost2: PackedGhostFrame[] = [{ t: 0, x: 2, y: 15, f: 1, s: "dash" }];
+    const faster = await storage.saveStageRecordIfBetter(
+      "stage_key_test",
+      15.2,
+      700,
+      "gold",
+      ghost2
+    );
+    expect(faster.isNewBest).toBe(true);
+    expect(faster.record.bestTimeSec).toBe(15.2);
+    expect(faster.record.bestScore).toBe(900);
+    expect(faster.record.medal).toBe("gold");
+    expect(faster.record.ghost).toEqual(ghost2);
+
+    expect(await storage.getStageRecord("stage_key_test")).toEqual(faster.record);
+    const allRecords = await storage.listStageRecords();
+    expect(allRecords["stage_key_test"]).toEqual(faster.record);
+
+    await storage.deleteProject("test_proj_p3_rec");
+  });
+});
+
+describe("Phase 3 clear-check, medals, ghost packing, and playlists", () => {
+  it("round-trips clearCheck and creatorGhost with fingerprint invariance and invalidates on edit", () => {
+    const base = cloneLevelDoc(STARTER_WORLDS[0].build());
+    const fp = computeLevelFingerprint(base);
+
+    const withMeta = cloneLevelDoc(base);
+    withMeta.clearCheck = {
+      fingerprint: fp,
+      clearTimeSec: 12.34,
+      clearedAt: 1735100000000,
+    };
+    withMeta.creatorGhost = [
+      { t: 0, x: 2.5, y: 15.0, f: 1, s: "run" },
+      { t: 0.45, x: 5.25, y: 12.75, f: 1, s: "jump" },
+      { t: 1.12, x: 8.1, y: 13.5, f: -1, s: "dash" },
+    ];
+
+    expect(computeLevelFingerprint(withMeta)).toBe(fp);
+    expect(isClearCheckValid(withMeta)).toBe(true);
+    expect(getStageParTime(withMeta)).toBe(12.34);
+
+    const hash = encodeLevelToHash(withMeta);
+    const decoded = decodeLevelFromHash(hash);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.clearCheck).toEqual(withMeta.clearCheck);
+    expect(decoded?.creatorGhost).toEqual(withMeta.creatorGhost);
+    expect(decoded ? isClearCheckValid(decoded) : false).toBe(true);
+
+    // Changing a single tile auto-invalidates the clear-check stamp and falls back to starter par time
+    if (decoded) {
+      decoded.layers.play[5] = TileCode.STONE;
+      expect(isClearCheckValid(decoded)).toBe(false);
+      expect(getStageParTime(decoded)).toBe(STARTER_PAR_TIMES[decoded.id]);
+    }
+  });
+
+  it("computes gold, silver, bronze, and none medal thresholds accurately", () => {
+    const par = 20;
+    expect(computeMedalTier(18, par)).toBe("gold");
+    expect(computeMedalTier(21, par)).toBe("gold"); // exact 1.05x
+    expect(computeMedalTier(21.01, par)).toBe("silver");
+    expect(computeMedalTier(26, par)).toBe("silver"); // exact 1.30x
+    expect(computeMedalTier(26.01, par)).toBe("bronze");
+    expect(computeMedalTier(35, par)).toBe("bronze"); // exact 1.75x
+    expect(computeMedalTier(35.01, par)).toBe("none");
+  });
+
+  it("packs and uniformly downsamples ghost frames while preserving first and last frames", () => {
+    const samples: GhostSample[] = Array.from({ length: 300 }, (_, i) => ({
+      x: i * 0.1,
+      y: 10 + (i % 5) * 0.2,
+      vx: i % 2 === 0 ? 2 : -1.5,
+      vy: 0,
+      state: i === 0 ? "run" : i === 299 ? "dash" : "jump",
+      t: i === 299 ? 20.5 : undefined,
+      facing: i === 0 ? 1 : undefined,
+    }));
+
+    const packed = packGhostFrames(samples, 160);
+    expect(packed).toHaveLength(160);
+    expect(packed[0]).toEqual({ t: 0, x: 0, y: 10, f: 1, s: "run" });
+    expect(packed[159]).toEqual({
+      t: 20.5,
+      x: 29.9,
+      y: 10.8,
+      f: -1,
+      s: "dash",
+    });
+  });
+
+  it("round-trips playlists and rejects malformed playlist hashes", () => {
+    const levels = STARTER_WORLDS.slice(0, 3).map((s) => s.build());
+    const hash = encodePlaylistToHash("  Speedrun Pack  ", levels);
+    expect(hash.startsWith("p1=")).toBe(true);
+
+    const decoded = decodePlaylistFromHash(`#${hash}`);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.title).toBe("Speedrun Pack");
+    expect(decoded?.levels).toHaveLength(3);
+    expect(decoded?.levels).toEqual(levels);
+
+    // Rejects invalid inputs without throwing
+    const badInputs = [
+      "",
+      "#",
+      "v1=abc",
+      "p1=",
+      "p1=!!!bad!!!",
+      encodePlaylistToHash("Empty", []),
+    ];
+    for (const bad of badInputs) {
+      expect(() => decodePlaylistFromHash(bad)).not.toThrow();
+      expect(decodePlaylistFromHash(bad)).toBeNull();
+    }
+  });
+});
+
+describe("PNG cartridge binary embedding and resizeLevelDoc", () => {
+  // Minimal valid 1x1 transparent RGBA PNG fixture (67 bytes).
+  const MINIMAL_PNG = new Uint8Array(
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64"
+    )
+  );
+
+  function countCartridgeChunks(pngBytes: Uint8Array): number {
+    let count = 0;
+    let offset = 8;
+    const prefix = `${CARTRIDGE_CHUNK_KEYWORD}\0`;
+    while (offset + 12 <= pngBytes.length) {
+      const len =
+        ((pngBytes[offset] << 24) |
+          (pngBytes[offset + 1] << 16) |
+          (pngBytes[offset + 2] << 8) |
+          pngBytes[offset + 3]) >>>
+        0;
+      if (len > pngBytes.length - offset - 12) break;
+      const type = String.fromCharCode(
+        pngBytes[offset + 4],
+        pngBytes[offset + 5],
+        pngBytes[offset + 6],
+        pngBytes[offset + 7]
+      );
+      if (type === "tEXt" && len >= prefix.length) {
+        const text = String.fromCharCode(
+          ...pngBytes.subarray(offset + 8, offset + 8 + prefix.length)
+        );
+        if (text === prefix) count++;
+      }
+      if (type === "IEND") break;
+      offset += 12 + len;
+    }
+    return count;
+  }
+
+  it("embeds and extracts levels in PNG bytes, replacing prior TileForge chunks", () => {
+    const first = STARTER_WORLDS[0].build();
+    const second = STARTER_WORLDS[2].build();
+
+    const cart1 = embedLevelInPngBytes(MINIMAL_PNG, first);
+    expect(countCartridgeChunks(cart1)).toBe(1);
+    expect(extractLevelFromPngBytes(cart1)).toEqual(first);
+
+    const cart2 = embedLevelInPngBytes(cart1, second);
+    expect(countCartridgeChunks(cart2)).toBe(1);
+    expect(extractLevelFromPngBytes(cart2)).toEqual(second);
+  });
+
+  it("returns null safely on plain, truncated, or corrupt PNG bytes", () => {
+    expect(extractLevelFromPngBytes(MINIMAL_PNG)).toBeNull();
+    expect(extractLevelFromPngBytes(new Uint8Array([]))).toBeNull();
+    expect(extractLevelFromPngBytes(new Uint8Array([1, 2, 3, 4]))).toBeNull();
+    const embedded = embedLevelInPngBytes(MINIMAL_PNG, STARTER_WORLDS[0].build());
+    expect(extractLevelFromPngBytes(embedded.subarray(0, 30))).toBeNull();
+    expect(() =>
+      embedLevelInPngBytes(new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]), STARTER_WORLDS[0].build())
+    ).toThrow();
+  });
+
+  it("resizeLevelDoc anchors floors to the bottom, preserves spawn, and clears clearCheck/creatorGhost", () => {
+    const original = cloneLevelDoc(STARTER_WORLDS[0].build());
+    original.clearCheck = {
+      fingerprint: computeLevelFingerprint(original),
+      clearTimeSec: 15.5,
+      clearedAt: 1735200000000,
+    };
+    original.creatorGhost = [{ t: 0, x: 2, y: 15, f: 1, s: "run" }];
+
+    // Expand height 18 -> 28 and narrow width 32 -> 24
+    const resized = resizeLevelDoc(original, 24, 28);
+    expect(resized.cols).toBe(24);
+    expect(resized.rows).toBe(28);
+    expect(resized.clearCheck).toBeUndefined();
+    expect(resized.creatorGhost).toBeUndefined();
+
+    // Bottom floor row should remain aligned at row 27 (was row 17)
+    expect(resized.layers.play[27 * 24 + 0]).toBe(TileCode.STONE);
+    expect(resized.layers.play[27 * 24 + 12]).toBe(TileCode.LAVA);
+    // Spawn remains present
+    expect(resized.layers.play).toContain(TileCode.SPAWN);
+    // Entities shifted downward by rowOffset (+10)
+    const origSlime = original.entities.find((e) => e.id === "cit_slime_1");
+    const nextSlime = resized.entities.find((e) => e.id === "cit_slime_1");
+    expect(origSlime).toBeDefined();
+    expect(nextSlime?.y).toBeCloseTo((origSlime?.y ?? 0) + 10, 4);
   });
 });

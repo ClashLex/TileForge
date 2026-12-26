@@ -3,12 +3,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
+  Award,
   Check,
+  CheckCircle2,
   ChevronDown,
   Crown,
   Flag,
   Footprints,
   Gem,
+  Ghost,
   KeyRound,
   MapPin,
   Pencil,
@@ -19,7 +22,13 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import type { PlayHudSnapshot, TiltPreset, WinCondition } from "@/engine/types";
+import type {
+  MedalTier,
+  PlayHudSnapshot,
+  StageRecord,
+  TiltPreset,
+  WinCondition,
+} from "@/engine/types";
 import { useEditorStore } from "@/store/editorStore";
 
 export type PlayTouchAction = "left" | "right" | "jump" | "dash" | "shoot";
@@ -30,7 +39,7 @@ export interface PlayCampaignProps {
   stageTitle: string;
   clearedIndices: number[];
   totalScore: number;
-  stages: Array<{ id: string; name: string }>;
+  stages: Array<{ id: string; name: string; recordKey?: string }>;
   onSelectStage: (idx: number) => void;
   onNextStage: () => void;
   onRestartCampaign: () => void;
@@ -50,6 +59,17 @@ export interface PlayHudProps {
   onCycleTilt?: () => void;
   onTouchInput?: (action: PlayTouchAction, pressed: boolean) => void;
   campaign?: PlayCampaignProps;
+  parTimeSec?: number;
+  bestTimeSec?: number | null;
+  bestMedal?: MedalTier;
+  runMedal?: MedalTier;
+  isNewBest?: boolean;
+  clearChecked?: boolean;
+  hasGhost?: boolean;
+  ghostVisible?: boolean;
+  onToggleGhost?: () => void;
+  stageRecords?: Record<string, StageRecord>;
+  playlistTitle?: string;
 }
 
 function formatTimer(sec: number): string {
@@ -73,6 +93,17 @@ export default function PlayHud({
   onToggleMute,
   onTouchInput,
   campaign,
+  parTimeSec,
+  bestTimeSec,
+  bestMedal,
+  runMedal,
+  isNewBest,
+  clearChecked,
+  hasGhost,
+  ghostVisible = true,
+  onToggleGhost,
+  stageRecords,
+  playlistTitle,
 }: PlayHudProps) {
   const mode = useEditorStore((s) => s.mode);
   const storeHud = useEditorStore((s) => s.playHud);
@@ -298,6 +329,14 @@ export default function PlayHud({
                 {campaign.stages.map((st, idx) => {
                   const isActive = idx === campaign.stageIndex;
                   const isCleared = campaign.clearedIndices.includes(idx);
+                  const rec = stageRecords?.[st.recordKey ?? st.id];
+                  const medal =
+                    rec?.medal && rec.medal !== "none" ? rec.medal : null;
+                  const pipTitle = medal
+                    ? `Stage ${idx + 1}: ${st.name} · ${medal.toUpperCase()} (${formatTimer(rec!.bestTimeSec)})`
+                    : rec
+                    ? `Stage ${idx + 1}: ${st.name} · Best ${formatTimer(rec.bestTimeSec)}`
+                    : `Stage ${idx + 1}: ${st.name}`;
                   return (
                     <button
                       key={st.id}
@@ -305,8 +344,8 @@ export default function PlayHud({
                       type="button"
                       className={`stage-pip${isActive ? " active" : ""}${
                         isCleared ? " cleared" : ""
-                      }`}
-                      title={`Stage ${idx + 1}: ${st.name}`}
+                      }${medal ? ` medal-${medal}` : ""}`}
+                      title={pipTitle}
                       aria-current={isActive ? "step" : undefined}
                       onClick={() => campaign.onSelectStage(idx)}
                     >
@@ -350,9 +389,26 @@ export default function PlayHud({
                   role="menu"
                   aria-label="Select campaign stage"
                 >
+                  {playlistTitle ? (
+                    <div
+                      className="section-label"
+                      style={{
+                        padding: "2px 6px 4px",
+                        marginBottom: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {playlistTitle}
+                    </div>
+                  ) : null}
                   {campaign.stages.map((st, idx) => {
                     const isActive = idx === campaign.stageIndex;
                     const isCleared = campaign.clearedIndices.includes(idx);
+                    const rec = stageRecords?.[st.recordKey ?? st.id];
+                    const medal =
+                      rec?.medal && rec.medal !== "none" ? rec.medal : null;
                     return (
                       <button
                         key={st.id}
@@ -370,9 +426,20 @@ export default function PlayHud({
                             {st.name}
                           </span>
                         </span>
-                        {isCleared ? (
-                          <Check size={12} style={{ color: "var(--emerald)", flex: "none" }} />
-                        ) : null}
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 5, flex: "none" }}>
+                          {medal ? (
+                            <span className={`medal-pill ${medal}`}>
+                              {medal.toUpperCase()}
+                            </span>
+                          ) : rec ? (
+                            <span className="choice-sub">
+                              {formatTimer(rec.bestTimeSec)}
+                            </span>
+                          ) : null}
+                          {isCleared ? (
+                            <Check size={12} style={{ color: "var(--emerald)", flex: "none" }} />
+                          ) : null}
+                        </span>
                       </button>
                     );
                   })}
@@ -393,6 +460,20 @@ export default function PlayHud({
           >
             <RotateCcw size={14} />
           </button>
+
+          {hasGhost && onToggleGhost ? (
+            <button
+              id="play-ghost-btn"
+              type="button"
+              className={`hud-btn icon-only hide-sm${ghostVisible ? " active" : ""}`}
+              aria-pressed={Boolean(ghostVisible)}
+              title={ghostVisible ? "Hide ghost runner" : "Show ghost runner"}
+              aria-label={ghostVisible ? "Hide ghost runner" : "Show ghost runner"}
+              onClick={() => onToggleGhost()}
+            >
+              <Ghost size={15} />
+            </button>
+          ) : null}
 
           <button
             id="play-mute-btn"
@@ -596,6 +677,51 @@ export default function PlayHud({
                 : `${hud.score} PTS · ${formatTimer(hud.elapsedSec)}`}
             </div>
 
+            {hud.won &&
+            ((runMedal && runMedal !== "none") || isNewBest || clearChecked) ? (
+              <div className="end-badges-row">
+                {runMedal && runMedal !== "none" ? (
+                  <span
+                    id="end-medal-badge"
+                    className={`medal-pill ${runMedal}`}
+                  >
+                    <Award size={11} />
+                    {runMedal.toUpperCase()}
+                  </span>
+                ) : null}
+                {isNewBest ? (
+                  <span className="new-best-pill">NEW BEST</span>
+                ) : null}
+                {clearChecked ? (
+                  <span className="clear-chip">
+                    <CheckCircle2 size={11} />
+                    Clear-Checked
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+
+            {hud.won &&
+            (parTimeSec !== undefined ||
+              (bestTimeSec !== undefined && bestTimeSec !== null)) ? (
+              <div className="end-meta-line">
+                {[
+                  parTimeSec !== undefined
+                    ? `Par: ${formatTimer(parTimeSec)}`
+                    : null,
+                  bestTimeSec !== undefined && bestTimeSec !== null
+                    ? `Best: ${formatTimer(bestTimeSec)}${
+                        bestMedal && bestMedal !== "none"
+                          ? ` (${bestMedal.toUpperCase()})`
+                          : ""
+                      }`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </div>
+            ) : null}
+
             {hud.won && hasNextCampaignStage && campaign ? (
               <>
                 <button
@@ -653,6 +779,20 @@ export default function PlayHud({
                 PLAY AGAIN
               </button>
             )}
+
+            {hud.won && hasGhost && onToggleGhost ? (
+              <button
+                id="end-ghost-toggle-btn"
+                type="button"
+                className={`hud-btn subtle-filled${ghostVisible ? " active" : ""}`}
+                style={{ width: "100%" }}
+                aria-pressed={Boolean(ghostVisible)}
+                onClick={() => onToggleGhost()}
+              >
+                <Ghost size={13} />
+                {ghostVisible ? "Ghost Runner: ON" : "Ghost Runner: OFF"}
+              </button>
+            ) : null}
 
             {(!embed && handleBackToEdit) || handleShare ? (
               <div className="action-grid-2">

@@ -16,13 +16,16 @@ import {
   type BehaviorRule,
   type BehaviorTrigger,
   type BiomeId,
+  type ClearCheckMeta,
   type CustomVoxelSprite,
   type EntityArchetype,
   type EntityDrop,
   type EntityPlacement,
+  type GhostState,
   type GridPoint,
   type LayerId,
   type LevelDocV1,
+  type PackedGhostFrame,
   type PlayerConfig,
   type TileType,
   type VoxelSpriteTarget,
@@ -150,6 +153,29 @@ export const LevelLayersSchema = z.object({
   fg: LayerArraySchema,
 });
 
+export const GhostStateSchema = z.enum([
+  "run",
+  "jump",
+  "fall",
+  "wall",
+  "dash",
+  "dead",
+]) satisfies z.ZodType<GhostState>;
+
+export const ClearCheckMetaSchema = z.object({
+  fingerprint: z.string().min(8).max(32),
+  clearTimeSec: z.number().finite().positive().max(36000),
+  clearedAt: z.number().finite().min(0),
+}) satisfies z.ZodType<ClearCheckMeta>;
+
+export const PackedGhostFrameSchema = z.object({
+  t: z.number().finite().min(0).max(36000),
+  x: z.number().finite().min(-4).max(MAX_GRID_DIM + 4),
+  y: z.number().finite().min(-4).max(MAX_GRID_DIM + 4),
+  f: z.union([z.literal(1), z.literal(-1)]),
+  s: GhostStateSchema,
+}) satisfies z.ZodType<PackedGhostFrame>;
+
 export const LevelDocV1Schema = z
   .object({
     v: z.literal(1),
@@ -168,6 +194,8 @@ export const LevelDocV1Schema = z
     customSprites: z
       .partialRecord(VoxelSpriteTargetSchema, CustomVoxelSpriteSchema.optional())
       .optional(),
+    clearCheck: ClearCheckMetaSchema.optional(),
+    creatorGhost: z.array(PackedGhostFrameSchema).max(600).optional(),
   })
   .superRefine((doc, ctx) => {
     const expected = doc.cols * doc.rows;

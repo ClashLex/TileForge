@@ -10,6 +10,7 @@ import {
   predictJumpArc,
   stepSim,
 } from "@/engine/physics";
+import { GamepadPoller } from "@/engine/gamepad";
 import {
   DEFAULT_COLS,
   DEFAULT_ROWS,
@@ -775,5 +776,192 @@ describe("physics simulation", () => {
     expect(sim.ended).toBe(true);
     expect(sim.won).toBe(false);
     expect(defeatEvs.some((e) => e.type === "defeat")).toBe(true);
+  });
+});
+
+describe("Phase 3: Ghost trail timestamps & GamepadPoller", () => {
+  it("records finite t and facing on ghostTrail samples and appends a final sample on victory", () => {
+    const level = makeLevel((play, lvl) => {
+      lvl.winCondition = "portal";
+      for (let x = 0; x < 16; x++) {
+        setTile(play, lvl.cols, x, 15, TileCode.STONE);
+      }
+      setTile(play, lvl.cols, 2, 14, TileCode.SPAWN);
+      setTile(play, lvl.cols, 6, 14, TileCode.PORTAL);
+    });
+
+    const sim = createSimWorld(level);
+
+    // Run left briefly to verify facing = -1 is recorded on a sample tick
+    for (let i = 0; i < 4; i++) {
+      stepSim(sim, { ...IDLE, left: true }, FIXED_DT);
+    }
+    expect(sim.ghostTrail.length).toBeGreaterThanOrEqual(1);
+    expect(sim.ghostTrail[0].facing).toBe(-1);
+    expect(Number.isFinite(sim.ghostTrail[0].t)).toBe(true);
+
+    // Step forward right toward portal; verify every sample has finite t & valid facing
+    for (let i = 0; i < 8; i++) {
+      stepSim(sim, { ...IDLE, right: true }, FIXED_DT);
+    }
+    const beforeVictoryCount = sim.ghostTrail.length;
+
+    // Place player just before portal on a non-multiple-of-4 tick so only the victory branch pushes
+    while (sim.tick % 4 === 3) {
+      stepSim(sim, IDLE, FIXED_DT);
+    }
+    const countRightBeforeWin = sim.ghostTrail.length;
+    sim.player.x = 6.0;
+    sim.player.y = 14.1;
+    const winEvs = stepSim(sim, { ...IDLE, right: true }, FIXED_DT);
+    expect(sim.tick % 4).not.toBe(0);
+    expect(sim.ended).toBe(true);
+    expect(sim.won).toBe(true);
+    expect(winEvs.some((e) => e.type === "victory")).toBe(true);
+    expect(sim.ghostTrail.length).toBe(countRightBeforeWin + 1);
+    expect(sim.ghostTrail.length).toBeGreaterThan(beforeVictoryCount);
+
+    for (const s of sim.ghostTrail) {
+      expect(typeof s.t).toBe("number");
+      expect(Number.isFinite(s.t)).toBe(true);
+      expect(s.facing === 1 || s.facing === -1).toBe(true);
+    }
+
+    const last = sim.ghostTrail[sim.ghostTrail.length - 1];
+    expect(last.t).toBe(Number(sim.elapsedSec.toFixed(3)));
+    expect(last.x).toBeCloseTo(sim.player.x + sim.player.w * 0.5, 5);
+    expect(last.y).toBeCloseTo(sim.player.y + sim.player.h * 0.5, 5);
+    expect(last.facing).toBe(sim.player.facing);
+  });
+
+  it("returns disconnected sample when navigator.getGamepads is absent", () => {
+    const nav = globalThis.navigator;
+    const originalDescriptor = Object.getOwnPropertyDescriptor(nav, "getGamepads");
+    Object.defineProperty(nav, "getGamepads", {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      const poller = new GamepadPoller();
+      expect(poller.poll()).toEqual({
+        left: false,
+        right: false,
+        up: false,
+        down: false,
+        jumpHeld: false,
+        jumpPressed: false,
+        dashPressed: false,
+        shootPressed: false,
+        restartPressed: false,
+        connected: false,
+      });
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(nav, "getGamepads", originalDescriptor);
+      } else {
+        delete (nav as { getGamepads?: unknown }).getGamepads;
+      }
+    }
+  });
+
+  it("edge-triggers action buttons, honors 0.28 stick deadzone, and clears edges on reset", () => {
+    const nav = globalThis.navigator;
+    const originalDescriptor = Object.getOwnPropertyDescriptor(nav, "getGamepads");
+
+    const makePad = (
+      axes: number[],
+      buttons: Array<{ pressed?: boolean; value?: number }>
+    ): Gamepad => {
+      const fullButtons = Array.from({ length: 16 }, (_, idx) => {
+        const b = buttons[idx];
+        const pressed = Boolean(b?.pressed);
+        const value = b?.value ?? (pressed ? 1 : 0);
+        return { pressed, touched: pressed || value > 0, value };
+      });
+      return {
+        connected: true,
+        axes,
+        buttons: fullButtons,
+      } as unknown as Gamepad;
+    };
+
+    let currentPads: Array<Gamepad | null> = [null];
+    Object.defineProperty(nav, "getGamepads", {
+      value: () => currentPads,
+      configurable: true,
+    });
+
+    try {
+      const poller = new GamepadPoller();
+
+      // Within deadzone (<= 0.28)
+      currentPads = [makePad([0.28, -0.28], [])];
+      let s = poller.poll();
+      expect(s.connected).toBe(true);
+      expect(s.left).toBe(false);
+      expect(s.right).toBe(false);
+      expect(s.up).toBe(false);
+      expect(s.down).toBe(false);
+
+      // Outside deadzone (> 0.28)
+      currentPads = [makePad([0.29, -0.5], [])];
+      s = poller.poll();
+      expect(s.right).toBe(true);
+      expect(s.up).toBe(true);
+      expect(s.left).toBe(false);
+      expect(s.down).toBe(false);
+
+      // D-pad buttons 12..15
+      const dpadButtons: Array<{ pressed?: boolean; value?: number }> = [];
+      dpadButtons[13] = { pressed: true };
+      dpadButtons[14] = { pressed: true };
+      currentPads = [makePad([0, 0], dpadButtons)];
+      s = poller.poll();
+      expect(s.down).toBe(true);
+      expect(s.left).toBe(true);
+
+      // Press jump (0), shoot (1), analog dash trigger (6 value=0.6, pressed=false), restart (8)
+      const actionButtons: Array<{ pressed?: boolean; value?: number }> = [];
+      actionButtons[0] = { pressed: true };
+      actionButtons[1] = { pressed: true };
+      actionButtons[6] = { pressed: false, value: 0.6 };
+      actionButtons[8] = { pressed: true };
+      currentPads = [makePad([0, 0], actionButtons)];
+      s = poller.poll();
+      expect(s.jumpHeld).toBe(true);
+      expect(s.jumpPressed).toBe(true);
+      expect(s.shootPressed).toBe(true);
+      expect(s.dashPressed).toBe(true);
+      expect(s.restartPressed).toBe(true);
+
+      // Held on next frame: edge flags clear, jumpHeld remains true
+      s = poller.poll();
+      expect(s.jumpHeld).toBe(true);
+      expect(s.jumpPressed).toBe(false);
+      expect(s.shootPressed).toBe(false);
+      expect(s.dashPressed).toBe(false);
+      expect(s.restartPressed).toBe(false);
+
+      // Reset clears edge state so held buttons fire edge again
+      poller.reset();
+      s = poller.poll();
+      expect(s.jumpPressed).toBe(true);
+      expect(s.shootPressed).toBe(true);
+      expect(s.dashPressed).toBe(true);
+      expect(s.restartPressed).toBe(true);
+
+      // Disconnect returns clean empty sample
+      currentPads = [];
+      s = poller.poll();
+      expect(s.connected).toBe(false);
+      expect(s.jumpHeld).toBe(false);
+      expect(s.jumpPressed).toBe(false);
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(nav, "getGamepads", originalDescriptor);
+      } else {
+        delete (nav as { getGamepads?: unknown }).getGamepads;
+      }
+    }
   });
 });

@@ -1,8 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
-  Box,
   ChevronDown,
   Crosshair,
   FolderOpen,
@@ -12,17 +11,19 @@ import {
   Pencil,
   Play,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Ruler,
   Search,
   Share2,
   Shuffle,
+  SlidersHorizontal,
   Undo2,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { BIOME_LIST, BIOMES, STARTER_WORLDS } from "@/engine/catalog";
-import type { LayerId, WinCondition } from "@/engine/types";
+import type { LayerId, TiltPreset, WinCondition } from "@/engine/types";
 import { useEditorStore } from "@/store/editorStore";
 
 const WIN_GOALS: { id: WinCondition; label: string; sub: string }[] = [
@@ -35,6 +36,12 @@ const LAYERS: { id: LayerId; label: string; domId: string }[] = [
   { id: "bg", label: "BG", domId: "layer-bg-btn" },
   { id: "play", label: "PLAY", domId: "layer-play-btn" },
   { id: "fg", label: "FG", domId: "layer-fg-btn" },
+];
+
+const TILT_OPTIONS: { id: TiltPreset; label: string }[] = [
+  { id: "flat", label: "FLAT" },
+  { id: "classic", label: "CLASSIC" },
+  { id: "diorama", label: "DIORAMA" },
 ];
 
 export default function TopHud() {
@@ -59,8 +66,10 @@ export default function TopHud() {
   const setMode = useEditorStore((s) => s.setMode);
   const startPlay = useEditorStore((s) => s.startPlay);
   const setActiveLayer = useEditorStore((s) => s.setActiveLayer);
+  const cycleActiveLayer = useEditorStore((s) => s.cycleActiveLayer);
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
+  const setTiltPreset = useEditorStore((s) => s.setTiltPreset);
   const cycleTiltPreset = useEditorStore((s) => s.cycleTiltPreset);
   const toggleGhostTrail = useEditorStore((s) => s.toggleGhostTrail);
   const toggleJumpRuler = useEditorStore((s) => s.toggleJumpRuler);
@@ -78,8 +87,12 @@ export default function TopHud() {
   const shuffleStage = useEditorStore((s) => s.shuffleStage);
   const resetFlatFloor = useEditorStore((s) => s.resetFlatFloor);
 
-  const popoverRef = useRef<HTMLDivElement | null>(null);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const [studioPopoverOpen, setStudioPopoverOpen] = useState(false);
+
+  const worldPopoverRef = useRef<HTMLDivElement | null>(null);
+  const worldTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const studioPopoverRef = useRef<HTMLDivElement | null>(null);
+  const studioTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!worldPopoverOpen) return;
@@ -87,8 +100,8 @@ export default function TopHud() {
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (
-        popoverRef.current?.contains(target) ||
-        triggerRef.current?.contains(target)
+        worldPopoverRef.current?.contains(target) ||
+        worldTriggerRef.current?.contains(target)
       ) {
         return;
       }
@@ -109,81 +122,87 @@ export default function TopHud() {
     };
   }, [worldPopoverOpen, setWorldPopoverOpen]);
 
+  useEffect(() => {
+    if (!studioPopoverOpen) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (
+        studioPopoverRef.current?.contains(target) ||
+        studioTriggerRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setStudioPopoverOpen(false);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setStudioPopoverOpen(false);
+      }
+    };
+
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [studioPopoverOpen]);
+
   if (mode === "play") return null;
 
   const activeBiome = BIOMES[biome] ?? BIOMES.citadel;
+  const activeLayerMeta = LAYERS.find((l) => l.id === activeLayer) ?? LAYERS[1];
+  const hasActiveOverlays =
+    !showGrid || showGhostTrail || showJumpRuler || tiltPreset !== "classic";
 
   return (
     <>
       <header className="top-hud">
-        {/* Left group: Brand + World settings + Shuffle + Library */}
+        {/* Left pill: Merged Brand + World Menu trigger */}
         <div className="top-group float-bar">
-          <div className="brand-mark">
-            <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+          <button
+            ref={worldTriggerRef}
+            id="world-menu-btn"
+            type="button"
+            className={`hud-btn world-menu-btn${worldPopoverOpen ? " active" : ""}`}
+            aria-expanded={worldPopoverOpen}
+            aria-controls="world-popover-panel"
+            title="Stage settings, biomes, starter worlds, shuffle & library"
+            onClick={() => {
+              const next = !worldPopoverOpen;
+              setWorldPopoverOpen(next);
+              if (next) setStudioPopoverOpen(false);
+            }}
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              className="brand-cube-svg"
+            >
               <polygon points="12,2 21,7 12,12 3,7" fill="#38bdf8" />
               <polygon points="3,7 12,12 12,22 3,17" fill="#0e7490" />
               <polygon points="21,7 12,12 12,22 21,17" fill="#f59e0b" />
-              <polygon points="12,5 16.5,7.5 12,10 7.5,7.5" fill="#e0f2fe" opacity="0.65" />
+              <polygon
+                points="12,5 16.5,7.5 12,10 7.5,7.5"
+                fill="#e0f2fe"
+                opacity="0.65"
+              />
             </svg>
-            <div>
-              <h1 className="brand-title">TILEFORGE</h1>
-              <div className="brand-sub">2.5D Studio</div>
-            </div>
-          </div>
-
-          <button
-            ref={triggerRef}
-            id="world-menu-btn"
-            type="button"
-            className={`hud-btn subtle-filled${worldPopoverOpen ? " active" : ""}`}
-            aria-expanded={worldPopoverOpen}
-            aria-controls="world-popover-panel"
-            title="Stage settings, biomes, and starter worlds"
-            onClick={() => setWorldPopoverOpen(!worldPopoverOpen)}
-          >
             <span
               className="swatch"
               style={{ background: activeBiome.accentHex }}
               aria-hidden="true"
             />
-            <span
-              style={{
-                maxWidth: 96,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                display: "inline-block",
-              }}
-            >
-              {title || "Untitled Stage"}
-            </span>
-            <ChevronDown size={13} />
-          </button>
-
-          <button
-            id="shuffle-btn"
-            type="button"
-            className="hud-btn icon-only"
-            title="Magic Shuffle (generate a fresh stage)"
-            aria-label="Magic Shuffle"
-            onClick={() => shuffleStage()}
-          >
-            <Shuffle size={15} />
-          </button>
-
-          <button
-            id="library-btn"
-            type="button"
-            className="hud-btn"
-            title="Open stage library"
-            aria-label="Open stage library"
-            onClick={() => openProjectsDrawer(true)}
-          >
-            <FolderOpen size={15} />
-            <span className="btn-label hide-lg">Library</span>
+            <h1 className="brand-title-inline">{title || "Untitled Stage"}</h1>
+            <ChevronDown size={13} className="world-chevron" />
           </button>
         </div>
 
-        {/* Center group: Mode switch + Play from cursor + Layer switch */}
+        {/* Center pill: Mode switch + Play from cursor + Compact Layer switcher */}
         <div className="top-group float-bar">
           <div className="seg-group" role="group" aria-label="Studio mode">
             <button
@@ -194,7 +213,7 @@ export default function TopHud() {
               onClick={() => setMode("build")}
             >
               <Pencil size={12} />
-              Edit
+              <span>Edit</span>
             </button>
             <button
               id="mode-play-btn"
@@ -205,14 +224,14 @@ export default function TopHud() {
               onClick={() => startPlay(null)}
             >
               <Play size={12} />
-              Play
+              <span>Play</span>
             </button>
           </div>
 
           <button
             id="play-cursor-btn"
             type="button"
-            className="hud-btn icon-only"
+            className="hud-btn icon-only hide-sm"
             title={
               hoverCell
                 ? `Play from cell ${hoverCell.x}, ${hoverCell.y}`
@@ -221,12 +240,16 @@ export default function TopHud() {
             aria-label="Play from cursor"
             onClick={() => startPlay(hoverCell)}
           >
-            <Crosshair size={15} />
+            <Crosshair size={14} />
           </button>
 
           <div className="divider-v" />
 
-          <div className="seg-group" role="group" aria-label="Active layer">
+          <div
+            className="seg-group layer-seg-desktop"
+            role="group"
+            aria-label="Active layer"
+          >
             {LAYERS.map((layer) => (
               <button
                 key={layer.id}
@@ -242,9 +265,21 @@ export default function TopHud() {
               </button>
             ))}
           </div>
+
+          <button
+            id="layer-cycle-btn"
+            type="button"
+            className="hud-btn subtle-filled layer-cycle-mobile"
+            title={`Active layer: ${activeLayerMeta.label}. Tap to cycle BG / PLAY / FG`}
+            aria-label={`Active layer ${activeLayerMeta.label}, tap to cycle`}
+            onClick={() => cycleActiveLayer(1)}
+          >
+            <span className="layer-dot active-dot" aria-hidden="true" />
+            <span>{activeLayerMeta.label}</span>
+          </button>
         </div>
 
-        {/* Right group: History + Camera/Overlays + Mute + Command Palette + Share */}
+        {/* Right pill: Undo/Redo + Unified View & Studio popover + Share CTA */}
         <div className="top-group float-bar">
           <button
             id="undo-btn"
@@ -270,115 +305,58 @@ export default function TopHud() {
             <Redo2 size={15} />
           </button>
 
-          <div className="divider-v hide-sm" />
-
           <button
-            id="tilt-btn"
+            ref={studioTriggerRef}
+            id="studio-menu-btn"
             type="button"
-            className="hud-btn hide-sm"
-            title="Cycle camera tilt preset"
-            onClick={() => cycleTiltPreset()}
+            className={`hud-btn icon-only studio-menu-btn${
+              studioPopoverOpen ? " active" : ""
+            }`}
+            aria-expanded={studioPopoverOpen}
+            aria-controls="studio-popover-panel"
+            aria-label="View and Studio settings"
+            title="View, camera tilt, overlays & studio tools"
+            onClick={() => {
+              const next = !studioPopoverOpen;
+              setStudioPopoverOpen(next);
+              if (next) setWorldPopoverOpen(false);
+            }}
           >
-            <Box size={14} />
-            <span className="btn-label hide-lg">{tiltPreset.toUpperCase()}</span>
-          </button>
-
-          <button
-            id="ghost-toggle-btn"
-            type="button"
-            className={`hud-btn icon-only hide-sm${showGhostTrail ? " active" : ""}`}
-            aria-pressed={showGhostTrail}
-            aria-label="Toggle ghost trail"
-            title="Toggle ghost trail (T)"
-            onClick={() => toggleGhostTrail()}
-          >
-            <Footprints size={14} />
-          </button>
-
-          <button
-            id="ruler-toggle-btn"
-            type="button"
-            className={`hud-btn icon-only hide-sm${showJumpRuler ? " active" : ""}`}
-            aria-pressed={showJumpRuler}
-            aria-label="Toggle jump ruler"
-            title="Toggle jump ruler (J)"
-            onClick={() => toggleJumpRuler()}
-          >
-            <Ruler size={14} />
-          </button>
-
-          <button
-            id="grid-toggle-btn"
-            type="button"
-            className={`hud-btn icon-only hide-sm${showGrid ? " active" : ""}`}
-            aria-pressed={showGrid}
-            aria-label="Toggle voxel grid"
-            title="Toggle voxel grid"
-            onClick={() => toggleGrid()}
-          >
-            <Grid3x3 size={14} />
-          </button>
-
-          <button
-            id="voxel-painter-btn"
-            type="button"
-            className={`hud-btn icon-only hide-sm${voxelPainterOpen ? " active" : ""}`}
-            aria-pressed={voxelPainterOpen}
-            aria-label="Custom Voxel Painter"
-            title="Custom Voxel Painter"
-            onClick={() => openVoxelPainter(true)}
-          >
-            <Palette size={14} />
-          </button>
-
-          <button
-            id="mute-btn"
-            type="button"
-            className={`hud-btn icon-only${muted ? "" : " active"}`}
-            aria-pressed={!muted}
-            title={muted ? "Unmute sound (M)" : "Mute sound (M)"}
-            aria-label={muted ? "Unmute sound" : "Mute sound"}
-            onClick={() => toggleMute()}
-          >
-            {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-          </button>
-
-          <div className="divider-v" />
-
-          <button
-            id="cmdk-btn"
-            type="button"
-            className="hud-btn subtle-filled"
-            title="Open command palette (⌘K / Ctrl+K)"
-            onClick={() => openCommandPalette(true)}
-          >
-            <Search size={13} />
-            <span className="btn-label">⌘K</span>
+            <SlidersHorizontal size={15} />
+            {hasActiveOverlays ? (
+              <span className="studio-active-dot" aria-hidden="true" />
+            ) : null}
           </button>
 
           <button
             id="share-btn"
             type="button"
-            className="hud-btn amber"
+            className="hud-btn amber share-cta-btn"
             title="Share or export stage"
+            aria-label="Share stage"
             onClick={() => openShareModal(true)}
           >
             <Share2 size={14} />
-            <span className="btn-label">Share</span>
+            <span className="share-label">Share</span>
           </button>
         </div>
       </header>
 
+      {/* World & Stage Popover */}
       {worldPopoverOpen ? (
         <div
-          ref={popoverRef}
+          ref={worldPopoverRef}
           id="world-popover-panel"
           className="popover-panel float-bar"
           role="dialog"
           aria-label="World settings"
         >
           <div>
-            <label htmlFor="stage-title-input" className="section-label" style={{ display: "block" }}>
+            <label
+              htmlFor="stage-title-input"
+              className="section-label"
+              style={{ display: "block" }}
+            >
               Stage Title
             </label>
             <input
@@ -392,8 +370,37 @@ export default function TopHud() {
             />
           </div>
 
+          <div className="action-grid-2">
+            <button
+              id="shuffle-btn"
+              type="button"
+              className="hud-btn subtle-filled"
+              title="Magic Shuffle (generate a fresh stage)"
+              onClick={() => {
+                shuffleStage();
+                setWorldPopoverOpen(false);
+              }}
+            >
+              <Shuffle size={14} />
+              <span>Magic Shuffle</span>
+            </button>
+            <button
+              id="library-btn"
+              type="button"
+              className="hud-btn subtle-filled"
+              title="Open stage library"
+              onClick={() => {
+                openProjectsDrawer(true);
+                setWorldPopoverOpen(false);
+              }}
+            >
+              <FolderOpen size={14} />
+              <span>Stage Library</span>
+            </button>
+          </div>
+
           <div>
-            <div className="section-label">Starter Levels</div>
+            <div className="section-label">Starter Worlds</div>
             <div className="choice-stack">
               {STARTER_WORLDS.map((starter) => {
                 const stBiome = BIOMES[starter.biome];
@@ -408,13 +415,26 @@ export default function TopHud() {
                       setWorldPopoverOpen(false);
                     }}
                   >
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 8,
+                        minWidth: 0,
+                      }}
+                    >
                       <span
                         className="swatch"
                         style={{ background: stBiome.accentHex }}
                         aria-hidden="true"
                       />
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <span
+                        style={{
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
                         {starter.name}
                       </span>
                     </span>
@@ -485,6 +505,168 @@ export default function TopHud() {
               <RotateCcw size={14} />
               Reset Flat Floor
             </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Unified View & Studio Popover */}
+      {studioPopoverOpen ? (
+        <div
+          ref={studioPopoverRef}
+          id="studio-popover-panel"
+          className="popover-panel studio-popover float-bar"
+          role="dialog"
+          aria-label="View and Studio settings"
+        >
+          <div>
+            <div className="studio-section-head">
+              <span className="section-label" style={{ marginBottom: 0 }}>
+                Camera Tilt
+              </span>
+              <button
+                id="tilt-btn"
+                type="button"
+                className="studio-cycle-btn"
+                title={`Cycle camera tilt (currently ${tiltPreset.toUpperCase()})`}
+                aria-label="Cycle camera tilt preset"
+                onClick={() => cycleTiltPreset()}
+              >
+                <RefreshCw size={11} />
+                <span>{tiltPreset.toUpperCase()}</span>
+              </button>
+            </div>
+            <div
+              className="seg-group studio-tilt-seg"
+              role="group"
+              aria-label="Camera tilt preset"
+            >
+              {TILT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  id={`tilt-${opt.id}-btn`}
+                  type="button"
+                  className={`seg-btn${tiltPreset === opt.id ? " active" : ""}`}
+                  aria-pressed={tiltPreset === opt.id}
+                  onClick={() => setTiltPreset(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="section-label">Viewport Overlays</div>
+            <div className="choice-stack">
+              <button
+                id="grid-toggle-btn"
+                type="button"
+                className={`studio-toggle-row${showGrid ? " active" : ""}`}
+                aria-pressed={showGrid}
+                onClick={() => toggleGrid()}
+              >
+                <span className="studio-row-left">
+                  <Grid3x3 size={14} />
+                  <span>Voxel Grid</span>
+                </span>
+                <span className="studio-row-right">
+                  <span className={`studio-toggle-pill${showGrid ? " on" : ""}`} />
+                </span>
+              </button>
+
+              <button
+                id="ghost-toggle-btn"
+                type="button"
+                className={`studio-toggle-row${showGhostTrail ? " active" : ""}`}
+                aria-pressed={showGhostTrail}
+                onClick={() => toggleGhostTrail()}
+              >
+                <span className="studio-row-left">
+                  <Footprints size={14} />
+                  <span>Ghost Trail</span>
+                </span>
+                <span className="studio-row-right">
+                  <span className="studio-key-hint">T</span>
+                  <span className={`studio-toggle-pill${showGhostTrail ? " on" : ""}`} />
+                </span>
+              </button>
+
+              <button
+                id="ruler-toggle-btn"
+                type="button"
+                className={`studio-toggle-row${showJumpRuler ? " active" : ""}`}
+                aria-pressed={showJumpRuler}
+                onClick={() => toggleJumpRuler()}
+              >
+                <span className="studio-row-left">
+                  <Ruler size={14} />
+                  <span>Jump Ruler</span>
+                </span>
+                <span className="studio-row-right">
+                  <span className="studio-key-hint">J</span>
+                  <span className={`studio-toggle-pill${showJumpRuler ? " on" : ""}`} />
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div className="section-label">Studio &amp; Audio</div>
+            <div className="choice-stack">
+              <button
+                id="voxel-painter-btn"
+                type="button"
+                className={`studio-toggle-row${voxelPainterOpen ? " active" : ""}`}
+                aria-pressed={voxelPainterOpen}
+                onClick={() => {
+                  openVoxelPainter(true);
+                  setStudioPopoverOpen(false);
+                }}
+              >
+                <span className="studio-row-left">
+                  <Palette size={14} />
+                  <span>Voxel Painter 8×8</span>
+                </span>
+                <span className="studio-row-right">
+                  <span className="choice-sub">Open</span>
+                </span>
+              </button>
+
+              <button
+                id="mute-btn"
+                type="button"
+                className={`studio-toggle-row${muted ? "" : " active"}`}
+                aria-pressed={!muted}
+                onClick={() => toggleMute()}
+              >
+                <span className="studio-row-left">
+                  {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                  <span>Sound</span>
+                </span>
+                <span className="studio-row-right">
+                  <span className="studio-key-hint">M</span>
+                  <span className={`studio-toggle-pill${muted ? "" : " on"}`} />
+                </span>
+              </button>
+
+              <button
+                id="cmdk-btn"
+                type="button"
+                className="studio-toggle-row"
+                onClick={() => {
+                  openCommandPalette(true);
+                  setStudioPopoverOpen(false);
+                }}
+              >
+                <span className="studio-row-left">
+                  <Search size={14} />
+                  <span>Command Palette</span>
+                </span>
+                <span className="studio-row-right">
+                  <span className="studio-key-hint">⌘K</span>
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       ) : null}

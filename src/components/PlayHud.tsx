@@ -1,17 +1,21 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
-  Box,
   Check,
+  ChevronDown,
   Crown,
+  Flag,
   Footprints,
+  Gem,
   KeyRound,
+  MapPin,
   Pencil,
   RotateCcw,
   Share2,
   Shield,
+  Swords,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -67,8 +71,6 @@ export default function PlayHud({
   winCondition: winConditionProp,
   muted: mutedProp,
   onToggleMute,
-  tiltPreset: tiltPresetProp,
-  onCycleTilt,
   onTouchInput,
   campaign,
 }: PlayHudProps) {
@@ -76,21 +78,20 @@ export default function PlayHud({
   const storeHud = useEditorStore((s) => s.playHud);
   const storeWinCondition = useEditorStore((s) => s.level.winCondition);
   const storeMuted = useEditorStore((s) => s.muted);
-  const storeTiltPreset = useEditorStore((s) => s.tiltPreset);
   const storeRestart = useEditorStore((s) => s.restartPlay);
   const storeStopPlay = useEditorStore((s) => s.stopPlay);
   const storeOpenShare = useEditorStore((s) => s.openShareModal);
   const storeToggleMute = useEditorStore((s) => s.toggleMute);
-  const storeCycleTilt = useEditorStore((s) => s.cycleTiltPreset);
 
   const [hintFaded, setHintFaded] = useState(false);
   const [showTouchPad, setShowTouchPad] = useState(false);
+  const [campaignMenuOpen, setCampaignMenuOpen] = useState(false);
+  const campaignMobileRef = useRef<HTMLDivElement | null>(null);
 
   const active = Boolean(hudOverride) || mode === "play";
   const hud = hudOverride ?? storeHud;
   const winCondition = winConditionProp ?? storeWinCondition;
   const muted = mutedProp ?? storeMuted;
-  const tiltPreset = tiltPresetProp ?? storeTiltPreset;
 
   const handleRestart = onRestart ?? storeRestart;
   const handleBackToEdit =
@@ -98,7 +99,6 @@ export default function PlayHud({
   const handleShare =
     onShare ?? (hudOverride ? undefined : () => storeOpenShare(true));
   const handleToggleMute = onToggleMute ?? storeToggleMute;
-  const handleCycleTilt = onCycleTilt ?? storeCycleTilt;
 
   useEffect(() => {
     const updateTouchVisibility = () => {
@@ -111,6 +111,23 @@ export default function PlayHud({
     window.addEventListener("resize", updateTouchVisibility);
     return () => window.removeEventListener("resize", updateTouchVisibility);
   }, []);
+
+  useEffect(() => {
+    if (!campaignMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (campaignMobileRef.current?.contains(e.target as Node)) return;
+      setCampaignMenuOpen(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCampaignMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [campaignMenuOpen]);
 
   useEffect(() => {
     if (!active || embed || hud.ended) return;
@@ -130,18 +147,18 @@ export default function PlayHud({
   const currentHp = Math.max(0, Math.min(totalHearts, Math.ceil(hud.hp)));
   const lowHp = currentHp > 0 && currentHp <= 2;
 
-  const goalLabel =
-    winCondition === "collect_all"
-      ? "GEMS"
-      : winCondition === "defeat_all"
-      ? "FOES"
-      : "GOAL";
   const goalValue =
     winCondition === "collect_all"
       ? `${hud.gemsGot}/${hud.gemsTotal}`
       : winCondition === "defeat_all"
       ? `${hud.hostilesDefeated}/${hud.hostilesTotal}`
       : "PORTAL";
+  const goalTitle =
+    winCondition === "collect_all"
+      ? `Gems collected: ${hud.gemsGot} of ${hud.gemsTotal}`
+      : winCondition === "defeat_all"
+      ? `Hostiles defeated: ${hud.hostilesDefeated} of ${hud.hostilesTotal}`
+      : "Goal: Reach the portal";
 
   const isFinalCampaignStage =
     Boolean(campaign) &&
@@ -190,144 +207,191 @@ export default function PlayHud({
 
           <div className="divider-v" />
 
-          <div className="vital-item">
-            <span className="vital-label">{goalLabel}</span>
+          <div className="vital-item" title={goalTitle}>
+            {winCondition === "collect_all" ? (
+              <Gem size={13} style={{ color: "var(--amber)" }} />
+            ) : winCondition === "defeat_all" ? (
+              <Swords size={13} style={{ color: "#f87171" }} />
+            ) : (
+              <Flag size={13} style={{ color: "var(--teal)" }} />
+            )}
             <span>{goalValue}</span>
           </div>
 
-          <div className="vital-item">
-            <span className="vital-label">PTS</span>
-            <span>{hud.score}</span>
+          <div className="vital-item" title="Elapsed time">
+            <span>{formatTimer(hud.elapsedSec)}</span>
           </div>
 
           <div
-            className="vital-item hide-sm"
+            className="vital-item"
             title={hud.dashReady ? "Dash ready" : "Dash recharging"}
+            aria-label={hud.dashReady ? "Dash ready" : "Dash recharging"}
           >
             <span
               className={`dash-pip${hud.dashReady ? " ready" : ""}`}
               aria-hidden="true"
             />
-            <span className="vital-label">DASH</span>
           </div>
 
-          <div className="vital-item">
-            <span>{formatTimer(hud.elapsedSec)}</span>
+          <div className="vital-item hide-xs" title={`Score: ${hud.score}`}>
+            <span>{hud.score}</span>
+            <span className="vital-label vital-pts-soft">PTS</span>
           </div>
 
           {(hud.keys ?? 0) > 0 ? (
             <div
               id="hud-keys-badge"
-              className="vital-item"
+              className="vital-micro-badge"
               style={{ color: "var(--amber)" }}
               title={`Golden Keys: ${hud.keys}`}
+              aria-label={`Keys: ${hud.keys}`}
             >
               <KeyRound size={13} />
-              <span>KEY x{hud.keys}</span>
+              <span>{hud.keys}</span>
             </div>
           ) : null}
 
           {hud.hasDoubleJump ? (
             <div
               id="hud-boots-badge"
-              className="vital-item"
+              className="vital-micro-badge"
               style={{ color: "#38bdf8" }}
               title="Air Boots active (double jump)"
+              aria-label="Air Boots active"
             >
               <Footprints size={13} />
-              <span className="vital-label" style={{ color: "#38bdf8" }}>
-                BOOTS
-              </span>
             </div>
           ) : null}
 
           {hud.hasShield ? (
             <div
               id="hud-shield-badge"
-              className="vital-item"
+              className="vital-micro-badge"
               style={{ color: "#34d399" }}
               title="Energy Shield active (absorbs 1 hit)"
+              aria-label="Energy Shield active"
             >
               <Shield size={13} />
-              <span className="vital-label" style={{ color: "#34d399" }}>
-                SHIELD
-              </span>
             </div>
           ) : null}
 
           {hud.usingTestPin ? (
-            <div className="vital-item" title="Testing from cursor pin">
-              <span className="vital-label" style={{ color: "var(--teal)" }}>
-                PIN
-              </span>
+            <div
+              className="vital-micro-badge"
+              style={{ color: "var(--teal)" }}
+              title="Testing from cursor pin"
+              aria-label="Testing from cursor pin"
+            >
+              <MapPin size={13} />
             </div>
           ) : null}
         </div>
 
         {campaign && !embed ? (
-          <nav
-            id="campaign-stage-bar"
-            className="campaign-bar float-bar"
-            aria-label="Campaign stages"
-          >
-            <div className="stage-pips">
-              {campaign.stages.map((st, idx) => {
-                const isActive = idx === campaign.stageIndex;
-                const isCleared = campaign.clearedIndices.includes(idx);
-                return (
-                  <button
-                    key={st.id}
-                    id={`campaign-stage-${idx + 1}-btn`}
-                    type="button"
-                    className={`stage-pip${isActive ? " active" : ""}${
-                      isCleared ? " cleared" : ""
-                    }`}
-                    title={`Stage ${idx + 1}: ${st.name}`}
-                    aria-current={isActive ? "step" : undefined}
-                    onClick={() => campaign.onSelectStage(idx)}
-                  >
-                    {isCleared && !isActive ? (
-                      <Check size={12} strokeWidth={2.75} />
-                    ) : (
-                      idx + 1
-                    )}
-                  </button>
-                );
-              })}
+          <>
+            <nav
+              id="campaign-stage-bar"
+              className="campaign-bar campaign-desktop float-bar"
+              aria-label="Campaign stages"
+            >
+              <div className="stage-pips">
+                {campaign.stages.map((st, idx) => {
+                  const isActive = idx === campaign.stageIndex;
+                  const isCleared = campaign.clearedIndices.includes(idx);
+                  return (
+                    <button
+                      key={st.id}
+                      id={`campaign-stage-${idx + 1}-btn`}
+                      type="button"
+                      className={`stage-pip${isActive ? " active" : ""}${
+                        isCleared ? " cleared" : ""
+                      }`}
+                      title={`Stage ${idx + 1}: ${st.name}`}
+                      aria-current={isActive ? "step" : undefined}
+                      onClick={() => campaign.onSelectStage(idx)}
+                    >
+                      {isCleared && !isActive ? (
+                        <Check size={11} strokeWidth={2.75} />
+                      ) : (
+                        idx + 1
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="divider-v" />
+              <span className="campaign-title">{campaign.stageTitle}</span>
+            </nav>
+
+            <div
+              ref={campaignMobileRef}
+              className="campaign-mobile-wrap"
+            >
+              <button
+                id="campaign-mobile-btn"
+                type="button"
+                className="campaign-mobile-btn float-bar"
+                aria-expanded={campaignMenuOpen}
+                aria-label={`Stage ${campaign.stageIndex + 1} of ${campaign.totalStages}: ${campaign.stageTitle}. Tap to switch stages`}
+                onClick={() => setCampaignMenuOpen((prev) => !prev)}
+              >
+                <span className="campaign-step">
+                  {campaign.stageIndex + 1}/{campaign.totalStages}
+                </span>
+                <span className="campaign-mobile-title">
+                  {campaign.stageTitle}
+                </span>
+                <ChevronDown size={12} />
+              </button>
+
+              {campaignMenuOpen ? (
+                <div
+                  className="campaign-mobile-popover float-bar"
+                  role="menu"
+                  aria-label="Select campaign stage"
+                >
+                  {campaign.stages.map((st, idx) => {
+                    const isActive = idx === campaign.stageIndex;
+                    const isCleared = campaign.clearedIndices.includes(idx);
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        role="menuitem"
+                        className={`choice-chip${isActive ? " active" : ""}`}
+                        onClick={() => {
+                          campaign.onSelectStage(idx);
+                          setCampaignMenuOpen(false);
+                        }}
+                      >
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                          <span className="campaign-step">{idx + 1}</span>
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {st.name}
+                          </span>
+                        </span>
+                        {isCleared ? (
+                          <Check size={12} style={{ color: "var(--emerald)", flex: "none" }} />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
-            <div className="divider-v" />
-            <span className="campaign-title">
-              <span className="campaign-step">
-                {campaign.stageIndex + 1}/{campaign.totalStages}
-              </span>{" "}
-              {campaign.stageTitle}
-            </span>
-          </nav>
+          </>
         ) : null}
 
-        <div className="top-group float-bar">
+        <div className="top-group float-bar play-actions-bar">
           <button
             id="play-restart-btn"
             type="button"
-            className="hud-btn"
+            className="hud-btn icon-only"
             title="Restart stage (R)"
+            aria-label="Restart stage"
             onClick={() => handleRestart()}
           >
             <RotateCcw size={14} />
-            <span className="btn-label">R</span>
-          </button>
-
-          <button
-            id="play-tilt-btn"
-            type="button"
-            className="hud-btn hide-sm"
-            title="Cycle camera tilt preset"
-            onClick={() => handleCycleTilt()}
-          >
-            <Box size={14} />
-            <span className="btn-label hide-lg">
-              {tiltPreset.toUpperCase()}
-            </span>
           </button>
 
           <button
@@ -351,8 +415,20 @@ export default function PlayHud({
               onClick={() => handleBackToEdit()}
             >
               <Pencil size={13} />
-              EDIT
+              <span>EDIT</span>
             </button>
+          ) : null}
+
+          {showTouchPad && remixHref && !hud.ended ? (
+            <a
+              id="remix-btn"
+              href={remixHref}
+              className="hud-btn amber play-remix-inline"
+              target={embed ? "_blank" : undefined}
+              rel={embed ? "noopener noreferrer" : undefined}
+            >
+              Remix
+            </a>
           ) : null}
         </div>
       </div>
@@ -360,7 +436,7 @@ export default function PlayHud({
       {hud.boss ? (
         <div
           id="boss-health-bar"
-          className="boss-bar-wrap float-bar"
+          className="boss-bar-wrap"
           role="status"
           aria-label={`Boss ${hud.boss.name} health ${Math.ceil(hud.boss.hp)} of ${Math.ceil(hud.boss.maxHp)}`}
         >
@@ -373,7 +449,7 @@ export default function PlayHud({
               {hud.boss.enraged ? (
                 <span className="boss-enrage-tag">ENRAGED</span>
               ) : null}
-              <span className="vital-label" style={{ color: "var(--text)" }}>
+              <span className="boss-hp-readout">
                 {Math.max(0, Math.ceil(hud.boss.hp))}/
                 {Math.max(1, Math.ceil(hud.boss.maxHp))}
               </span>
@@ -478,7 +554,7 @@ export default function PlayHud({
         </div>
       ) : null}
 
-      {remixHref && !hud.ended ? (
+      {!showTouchPad && remixHref && !hud.ended ? (
         <a
           id="remix-btn"
           href={remixHref}

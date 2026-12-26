@@ -144,6 +144,24 @@ export default function ViewportCanvas() {
 
     // Touch pinch state
     const activePointers = new Map<number, { x: number; y: number }>();
+    let pinchActive = false;
+    let prevPinchCenterX = 0;
+    let prevPinchCenterY = 0;
+    let prevPinchDist = 0;
+    let strokeStartMs = 0;
+
+    const getPinchMetrics = (): { cx: number; cy: number; dist: number } | null => {
+      if (activePointers.size < 2) return null;
+      const iter = activePointers.values();
+      const p1 = iter.next().value;
+      const p2 = iter.next().value;
+      if (!p1 || !p2) return null;
+      return {
+        cx: (p1.x + p2.x) * 0.5,
+        cy: (p1.y + p2.y) * 0.5,
+        dist: Math.hypot(p2.x - p1.x, p2.y - p1.y),
+      };
+    };
 
     const updateHoverVisuals = (
       cell: GridPoint | null,
@@ -442,13 +460,27 @@ export default function ViewportCanvas() {
       prevPtrX = e.clientX;
       prevPtrY = e.clientY;
 
-      // Multi-touch pan
+      // Multi-touch midpoint pan + continuous pinch-to-zoom
       if (activePointers.size >= 2) {
         if (dragKind === "brush" || dragKind === "quick-erase") {
-          st.commitTileStroke();
+          if (performance.now() - strokeStartMs < 140) {
+            st.cancelTileStroke();
+          } else {
+            st.commitTileStroke();
+          }
         }
+        dragAnchor = null;
+        lastPaintCell = null;
+        updateHoverVisuals(null);
+        pinchActive = true;
         dragKind = "pan";
         setDragVisual("pan");
+        const m = getPinchMetrics();
+        if (m) {
+          prevPinchCenterX = m.cx;
+          prevPinchCenterY = m.cy;
+          prevPinchDist = m.dist;
+        }
         return;
       }
 
@@ -497,6 +529,7 @@ export default function ViewportCanvas() {
       // Right-drag: instant quick-erase!
       if (e.button === 2) {
         st.beginTileStroke("Quick Erase", st.activeLayer);
+        strokeStartMs = performance.now();
         dragKind = "quick-erase";
         lastPaintCell = cell;
         paintBrushAt(null, cell, true);
@@ -600,6 +633,7 @@ export default function ViewportCanvas() {
 
       if (st.activeTool === "eraser") {
         st.beginTileStroke(`Erase (${st.activeLayer.toUpperCase()})`, st.activeLayer);
+        strokeStartMs = performance.now();
         dragKind = "quick-erase";
         lastPaintCell = cell;
         paintBrushAt(null, cell, true);
@@ -609,6 +643,7 @@ export default function ViewportCanvas() {
 
       // Default: interpolated brush
       st.beginTileStroke(`Paint ${st.activeTile}`, st.activeLayer);
+      strokeStartMs = performance.now();
       dragKind = "brush";
       lastPaintCell = cell;
       paintBrushAt(null, cell, false);
@@ -616,15 +651,33 @@ export default function ViewportCanvas() {
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (activePointers.has(e.pointerId)) {
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      if (pinchActive && activePointers.size >= 2) {
+        const m = getPinchMetrics();
+        if (m) {
+          const pdx = m.cx - prevPinchCenterX;
+          const pdy = m.cy - prevPinchCenterY;
+          if (pdx !== 0 || pdy !== 0) {
+            engine.panBy(pdx, pdy);
+          }
+          if (prevPinchDist > 8 && m.dist > 8) {
+            engine.zoomByFactor(m.cx, m.cy, m.dist / prevPinchDist);
+          }
+          prevPinchCenterX = m.cx;
+          prevPinchCenterY = m.cy;
+          prevPinchDist = m.dist;
+        }
+        return;
+      }
+
       const dx = e.clientX - prevPtrX;
       const dy = e.clientY - prevPtrY;
       prevPtrX = e.clientX;
       prevPtrY = e.clientY;
       lastRadialPos = { x: e.clientX, y: e.clientY };
-
-      if (activePointers.has(e.pointerId)) {
-        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      }
 
       if (dragKind === "orbit") {
         engine.orbitBy(dx, dy);
@@ -700,6 +753,34 @@ export default function ViewportCanvas() {
 
     const finishDrag = (e?: PointerEvent) => {
       if (e) activePointers.delete(e.pointerId);
+
+      if (pinchActive) {
+        if (activePointers.size >= 2) {
+          const m = getPinchMetrics();
+          if (m) {
+            prevPinchCenterX = m.cx;
+            prevPinchCenterY = m.cy;
+            prevPinchDist = m.dist;
+          }
+          return;
+        }
+        pinchActive = false;
+        prevPinchDist = 0;
+        dragKind = "none";
+        dragAnchor = null;
+        lastPaintCell = null;
+        setDragVisual("none");
+        if (activePointers.size === 1) {
+          const remaining = activePointers.values().next().value;
+          if (remaining) {
+            prevPtrX = remaining.x;
+            prevPtrY = remaining.y;
+          }
+        }
+        updateHoverVisuals(activeHoverCell);
+        return;
+      }
+
       const st = useEditorStore.getState();
 
       if (dragKind === "brush" || dragKind === "quick-erase") {
@@ -989,6 +1070,9 @@ export default function ViewportCanvas() {
       heldKeys.clear();
       spaceHeld = false;
       radialKeyHeld = false;
+      activePointers.clear();
+      pinchActive = false;
+      prevPinchDist = 0;
       if (dragKind !== "none") finishDrag();
     };
 
